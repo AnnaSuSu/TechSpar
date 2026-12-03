@@ -87,10 +87,23 @@ export default function Profile() {
     return () => controller.abort();
   }, [reloadNonce]);
 
-  const handleRetry = () => {
+  const reloadProfile = () => {
     setLoading(true);
     setLoadError(null);
     setReloadNonce((n) => n + 1);
+  };
+
+  const handlePatternUpdated = (pattern) => {
+    if (pattern.archived) {
+      reloadProfile();
+      return;
+    }
+    setProfile((current) => ({
+      ...current,
+      weak_points: current.weak_points.map((item) =>
+        item.source === "consolidated" && !item.archived && item.point === pattern.point ? pattern : item
+      ),
+    }));
   };
 
   if (loading) {
@@ -112,7 +125,7 @@ export default function Profile() {
     return (
       <PageContainer size="wide">
         <PageHeader icon={<User size={21} />} title="我的画像" className="mb-6" />
-        <ErrorState title="画像加载失败" message={loadError} onRetry={handleRetry} />
+        <ErrorState title="画像加载失败" message={loadError} onRetry={reloadProfile} />
       </PageContainer>
     );
   }
@@ -482,6 +495,7 @@ export default function Profile() {
                 weakItems={priorityWeaknesses}
                 strongItems={knowledgeStrong}
                 improvedItems={weakImproved}
+                onPatternUpdated={handlePatternUpdated}
               />
             </div>
           </div>

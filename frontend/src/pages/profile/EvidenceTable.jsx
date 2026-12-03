@@ -1,30 +1,38 @@
 import { useState } from "react";
+import { toast } from "sonner";
 
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
+import { errorMessage } from "@/lib/errorMessage";
 
 import { sendPatternFeedback } from "../../api/interview";
 import { formatShortDate } from "./derive";
 import { EVIDENCE_TYPE_ALL, EVIDENCE_TYPES } from "./meta";
 
-export default function EvidenceTable({ weakItems, strongItems, improvedItems }) {
+function lastPatternFeedback(item) {
+  let latest;
+  for (const entry of Array.isArray(item.history) ? item.history : []) {
+    if (entry?.event !== "user_refuted" && entry?.event !== "user_confirmed") continue;
+    if (!latest || (entry.date || "") >= (latest.date || "")) latest = entry;
+  }
+  return latest?.event;
+}
+
+export default function EvidenceTable({ weakItems, strongItems, improvedItems, onPatternUpdated }) {
   const [typeFilter, setTypeFilter] = useState(EVIDENCE_TYPE_ALL);
   const [topicFilter, setTopicFilter] = useState(EVIDENCE_TYPE_ALL);
   const [expanded, setExpanded] = useState(false);
-  // 用户对 consolidated 规律的反馈,乐观更新,失败回滚
-  const [patternFeedback, setPatternFeedback] = useState({});
+  const [submitting, setSubmitting] = useState(false);
   const LIMIT = 8;
 
   const handlePatternFeedback = async (point, verdict) => {
-    setPatternFeedback((prev) => ({ ...prev, [point]: verdict }));
+    setSubmitting(true);
     try {
-      await sendPatternFeedback(point, verdict);
-    } catch {
-      setPatternFeedback((prev) => {
-        const next = { ...prev };
-        delete next[point];
-        return next;
-      });
+      onPatternUpdated(await sendPatternFeedback(point, verdict));
+    } catch (err) {
+      toast.error(errorMessage(err, "反馈提交失败，请重试"));
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -111,6 +119,7 @@ export default function EvidenceTable({ weakItems, strongItems, improvedItems })
         <div className="rounded-lg border border-border overflow-hidden">
           {visible.map((item, index) => {
             const isConsolidated = item.source === "consolidated";
+            const lastFeedback = isConsolidated && lastPatternFeedback(item);
             const sourceList = Array.isArray(item.consolidates) ? item.consolidates : [];
 
             return (
@@ -180,20 +189,22 @@ export default function EvidenceTable({ weakItems, strongItems, improvedItems })
 
                 {isConsolidated && item._type === "weak" && (
                   <div className="mt-2 ml-5 flex items-center gap-2">
-                    {patternFeedback[item.point] === "inaccurate" ? (
-                      <span className="text-[11px] text-dim/70">已标记不准，这条规律不再展示</span>
-                    ) : patternFeedback[item.point] === "accurate" || item.user_acknowledged ? (
+                    {lastFeedback === "user_confirmed" || (!lastFeedback && item.user_acknowledged) ? (
                       <span className="text-[11px] text-dim/70">✓ 已确认</span>
                     ) : (
                       <>
-                        <span className="text-[11px] text-dim/60">这条规律准吗？</span>
+                        <span className="text-[11px] text-dim/60">
+                          {lastFeedback === "user_refuted" ? "已标记不准，可继续反馈" : "这条规律准吗？"}
+                        </span>
                         <button
+                          disabled={submitting}
                           onClick={() => handlePatternFeedback(item.point, "accurate")}
                           className="rounded-full border border-border px-2.5 py-0.5 text-[11px] text-dim transition-colors cursor-pointer hover:border-green/40 hover:text-green"
                         >
                           准
                         </button>
                         <button
+                          disabled={submitting}
                           onClick={() => handlePatternFeedback(item.point, "inaccurate")}
                           className="rounded-full border border-border px-2.5 py-0.5 text-[11px] text-dim transition-colors cursor-pointer hover:border-red/40 hover:text-red"
                         >

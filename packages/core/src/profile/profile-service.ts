@@ -65,6 +65,7 @@ const MEMORY_ITEM_CHARS = 600
 const MEMORY_CONTEXT_CHARS = 2000
 const CONSOLIDATION_MIN_ACTIVE = 5
 const CONSOLIDATION_COOLDOWN_MS = 24 * 60 * 60 * 1000
+const CONSOLIDATION_ARCHIVE_PREFIX = 'superseded by consolidation: '
 
 function id(context: RequestContext): string { if (!context.userId) throw new AuthenticationError(); return context.userId }
 function object(value: unknown): Record<string, unknown> { return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {} }
@@ -225,15 +226,24 @@ function supportingTexts(pattern: WeakPoint): string[] {
 }
 
 function restoreSupportingPoints(points: WeakPoint[], refuted: WeakPoint, now: string): void {
-  const toRestore = new Set(supportingTexts(refuted))
-  for (const pattern of points) {
-    if (pattern.source !== 'consolidated' || pattern.archived || pattern.improved) continue
-    for (const text of supportingTexts(pattern)) toRestore.delete(text)
-  }
+  const candidates = new Set(supportingTexts(refuted))
+  const active = points.filter(point => point.source === 'consolidated' && !point.archived && !point.improved)
+  const activeNames = new Set(active.map(pattern => pattern.point))
+  const activeSupports = new Set(active.flatMap(supportingTexts))
   for (const point of points) {
-    if (point.source !== 'consolidated' && point.archived && point.archived_reason === 'superseded_by_consolidation' && toRestore.has(point.point)) {
-      unarchive(point, now)
+    if (point.source === 'consolidated' || !point.archived || point.archived_reason !== 'superseded_by_consolidation' || !candidates.has(point.point)) continue
+    // These events link a pattern to this observation, including after re-observation
+    // or when several topics contain the same text.
+    const owners: string[] = []
+    for (const entry of Array.isArray(point.history) ? point.history : []) {
+      if (entry?.event === 'archived' && typeof entry.reason === 'string' && entry.reason.startsWith(CONSOLIDATION_ARCHIVE_PREFIX)) {
+        owners.push(entry.reason.slice(CONSOLIDATION_ARCHIVE_PREFIX.length))
+      }
     }
+    if (owners.length) {
+      if (!owners.includes(refuted.point) || owners.some(name => activeNames.has(name))) continue
+    } else if (activeSupports.has(point.point)) continue // Legacy observations have only text references.
+    unarchive(point, now)
   }
 }
 
@@ -677,7 +687,7 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
         current.weak_points.push(consolidated)
         for (const point of supporting) {
           point.archived = true; point.archived_at = now; point.archived_reason = 'superseded_by_consolidation'
-          history(point).push({ date: now, event: 'archived', reason: `superseded by consolidation: ${statement}` })
+          history(point).push({ date: now, event: 'archived', reason: CONSOLIDATION_ARCHIVE_PREFIX + statement })
         }
       }
       current.last_consolidation_at = now
