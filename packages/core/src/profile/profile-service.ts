@@ -213,6 +213,39 @@ function history(point: Record<string, unknown>): Array<Record<string, unknown>>
   return point.history as Array<Record<string, unknown>>
 }
 
+function unarchive(point: WeakPoint, now: string): void {
+  point.archived = false
+  delete point.archived_at
+  delete point.archived_reason
+  history(point).push({ date: now, event: 'unarchived' })
+}
+
+function supportingTexts(pattern: WeakPoint): string[] {
+  return Array.isArray(pattern.consolidates) ? pattern.consolidates.filter((value): value is string => typeof value === 'string') : []
+}
+
+function restoreSupportingPoints(points: WeakPoint[], refuted: WeakPoint, now: string): void {
+  const toRestore = new Set(supportingTexts(refuted))
+  for (const pattern of points) {
+    if (pattern.source !== 'consolidated' || pattern.archived || pattern.improved) continue
+    for (const text of supportingTexts(pattern)) toRestore.delete(text)
+  }
+  for (const point of points) {
+    if (point.source !== 'consolidated' && point.archived && point.archived_reason === 'superseded_by_consolidation' && toRestore.has(point.point)) {
+      unarchive(point, now)
+    }
+  }
+}
+
+function matchesExistingPattern(pattern: WeakPoint, statement: string, support: Set<string>): boolean {
+  if (pattern.source !== 'consolidated') return false
+  if (!pattern.archived) return pattern.point === statement
+  if (pattern.archived_reason !== 'user_refuted') return false
+  if (pattern.point === statement) return true
+  const previous = new Set(supportingTexts(pattern))
+  return previous.size === support.size && [...previous].every(text => support.has(text))
+}
+
 function markImproved(point: WeakPoint, now: string, evidence: string): void {
   if (point.improved) return
   point.improved = true; point.improved_at = now
@@ -558,7 +591,14 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
       const history = Array.isArray(target.history) ? target.history : []
       target.history = history
       if (verdict === 'accurate') { target.confidence = Math.round(Math.min(1, confidence + 0.1) * 100) / 100; history.push({ date: now, event: 'user_confirmed' }) }
-      if (verdict === 'inaccurate') { target.confidence = Math.round(Math.max(0, confidence - 0.3) * 100) / 100; history.push({ date: now, event: 'user_refuted' }); if (target.confidence < 0.5) Object.assign(target, { archived: true, archived_at: now, archived_reason: 'user_refuted' }) }
+      if (verdict === 'inaccurate') {
+        target.confidence = Math.round(Math.max(0, confidence - 0.3) * 100) / 100
+        history.push({ date: now, event: 'user_refuted' })
+        if (target.confidence < 0.5) {
+          Object.assign(target, { archived: true, archived_at: now, archived_reason: 'user_refuted' })
+          restoreSupportingPoints(profile.weak_points, target, now)
+        }
+      }
       return { ...target }
     })
     if (!updated) throw new AppError('未找到该规律', 404)
@@ -625,12 +665,14 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
         if (indexes.some((index) => inside[index]?.point !== active[index]?.point)) continue
         const supporting = indexes.map((index) => inside[index]!)
         if (new Set(supporting.map((point) => point.topic).filter(Boolean)).size < 2) continue
-        if (current.weak_points.some((point) => point.source === 'consolidated' && point.point === statement && !point.archived)) continue
+        const consolidates = supporting.map(point => point.point)
+        const support = new Set(consolidates)
+        if (current.weak_points.some(point => matchesExistingPattern(point, statement, support))) continue
         const confidence = Math.min(1, Math.max(0, number(pattern.confidence) ?? 0.7))
         const consolidated: WeakPoint = {
           point: statement, topic: text(pattern.topic) || 'cross_cutting', source: 'consolidated', first_seen: now, last_seen: now,
           times_seen: supporting.reduce((sum, point) => sum + Number(point.times_seen || 1), 0), improved: false, archived: false,
-          consolidates: supporting.map((point) => point.point), confidence, user_acknowledged: false,
+          consolidates, confidence, user_acknowledged: false,
         }
         current.weak_points.push(consolidated)
         for (const point of supporting) {
@@ -687,7 +729,7 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
         const score = number(item.score) ?? scoreForText(point, observations, vectors, overallScore)
         if (match !== undefined) {
           const existing = candidates[match]!
-          if (existing.archived) { existing.archived = false; delete existing.archived_at; delete existing.archived_reason; history(existing).push({ date: now, event: 'unarchived' }) }
+          if (existing.archived) unarchive(existing, now)
           markRegressed(existing, now, point)
           existing.last_seen = now; existing.times_seen = Number(existing.times_seen || 1) + 1
           reviewWeakPoint(existing, score, now, point); reviewed.add(existing)
