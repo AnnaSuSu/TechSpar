@@ -226,24 +226,45 @@ function supportingTexts(pattern: WeakPoint): string[] {
 }
 
 function restoreSupportingPoints(points: WeakPoint[], refuted: WeakPoint, now: string): void {
-  const candidates = new Set(supportingTexts(refuted))
-  const active = points.filter(point => point.source === 'consolidated' && !point.archived && !point.improved)
-  const activeNames = new Set(active.map(pattern => pattern.point))
-  const activeSupports = new Set(active.flatMap(supportingTexts))
+  const byText = new Map<string, WeakPoint[]>(supportingTexts(refuted).map(text => [text, []]))
+  const namedByPattern = new Map<string, Set<WeakPoint>>()
   for (const point of points) {
-    if (point.source === 'consolidated' || !point.archived || point.archived_reason !== 'superseded_by_consolidation' || !candidates.has(point.point)) continue
-    // These events link a pattern to this observation, including after re-observation
-    // or when several topics contain the same text.
-    const owners: string[] = []
+    const observations = byText.get(point.point)
+    if (!observations || point.source === 'consolidated') continue
+    observations.push(point)
     for (const entry of Array.isArray(point.history) ? point.history : []) {
       if (entry?.event === 'archived' && typeof entry.reason === 'string' && entry.reason.startsWith(CONSOLIDATION_ARCHIVE_PREFIX)) {
-        owners.push(entry.reason.slice(CONSOLIDATION_ARCHIVE_PREFIX.length))
+        const name = entry.reason.slice(CONSOLIDATION_ARCHIVE_PREFIX.length)
+        if (!namedByPattern.has(name)) namedByPattern.set(name, new Set())
+        namedByPattern.get(name)!.add(point)
       }
     }
-    if (owners.length) {
-      if (!owners.includes(refuted.point) || owners.some(name => activeNames.has(name))) continue
-    } else if (activeSupports.has(point.point)) continue // Legacy observations have only text references.
-    unarchive(point, now)
+  }
+
+  function coveredBy(pattern: WeakPoint): Set<WeakPoint> {
+    const covered = new Set(namedByPattern.get(pattern.point))
+    // Each named observation accounts for one support reference from this pattern.
+    // An unresolved legacy reference can belong to any observation with that text.
+    const namedCounts = new Map<string, number>()
+    for (const point of covered) namedCounts.set(point.point, (namedCounts.get(point.point) ?? 0) + 1)
+    for (const text of supportingTexts(pattern)) {
+      const count = namedCounts.get(text) ?? 0
+      if (count > 0) {
+        namedCounts.set(text, count - 1)
+      } else {
+        for (const point of byText.get(text) ?? []) covered.add(point)
+      }
+    }
+    return covered
+  }
+
+  const toRestore = coveredBy(refuted)
+  for (const pattern of points) {
+    if (pattern.source !== 'consolidated' || pattern.archived || pattern.improved) continue
+    for (const point of coveredBy(pattern)) toRestore.delete(point)
+  }
+  for (const point of toRestore) {
+    if (point.archived && point.archived_reason === 'superseded_by_consolidation') unarchive(point, now)
   }
 }
 

@@ -278,6 +278,59 @@ describe('long-term profile loop', () => {
     } finally { sessions.close(); vectors.close() }
   })
 
+  test.each([
+    ['新规律', '旧规律'],
+    ['旧规律', '新规律'],
+  ])('refuting %s before %s preserves coverage from both named and legacy support', async (first, last) => {
+    const extraction = { session_summary: '复盘', weak_points: [{ point: '事务边界', topic: '数据库' }], strong_points: [], behavior_signals: [], avg_score: 7 }
+    const patterns = [{ statement: '新规律', supporting_wp_indices: [0, 1], confidence: 0.7 }]
+    const { service, repository, sessions, vectors } = await fixture([JSON.stringify(extraction), JSON.stringify({ patterns })])
+    const initial = defaultProfile()
+    initial.weak_points = [
+      { point: '事务边界', topic: '数据库', archived: true, archived_reason: 'superseded_by_consolidation' },
+      { point: '共享观察', topic: '网络', history: [
+        { date: '2025-01-01', event: 'archived', reason: 'superseded by consolidation: 旧规律' },
+        { date: '2025-02-01', event: 'unarchived' },
+      ] },
+      { point: '索引', topic: '数据库' }, { point: '缓存', topic: '存储' }, { point: '重试', topic: '网络' },
+      { point: '旧规律', source: 'consolidated', confidence: 0.7, consolidates: ['事务边界', '共享观察'] },
+    ]
+    await repository.save('user-a', initial)
+    try {
+      await service.afterReview({ userId: 'user-a', session: reviewedSession({ scores: [] }) })
+      const before = await repository.load('user-a')
+      expect(before.weak_points[0]).toMatchObject({ archived: true, history: [
+        expect.objectContaining({ event: 'unarchived' }), expect.objectContaining({ event: 'reviewed' }),
+        expect.objectContaining({ event: 'archived', reason: 'superseded by consolidation: 新规律' }),
+      ] })
+      await service.feedback(context, first, 'inaccurate')
+      expect((await repository.load('user-a')).weak_points.slice(0, 2)).toEqual(before.weak_points.slice(0, 2))
+      await service.feedback(context, last, 'inaccurate')
+      const restored = (await repository.load('user-a')).weak_points.slice(0, 2)
+      expect(restored.map(point => point.archived)).toEqual([false, false])
+    } finally { sessions.close(); vectors.close() }
+  })
+
+  test('a named observation cannot account for two same-text references in a legacy pattern', async () => {
+    const { service, repository, sessions, vectors } = await fixture([])
+    const initial = defaultProfile()
+    const archived = { archived: true, archived_reason: 'superseded_by_consolidation' }
+    initial.weak_points = [
+      { ...archived, point: '时序', topic: '网络', history: [{ event: 'archived', reason: 'superseded by consolidation: 新规律' }] },
+      { ...archived, point: '时序', topic: '数据库', history: [{ event: 'archived', reason: 'superseded by consolidation: 旧规律' }] },
+      { ...archived, point: '重试', topic: '并发' },
+      { point: '新规律', source: 'consolidated', consolidates: ['时序', '重试'] },
+      { point: '旧规律', source: 'consolidated', consolidates: ['时序', '时序'] },
+    ]
+    await repository.save('user-a', initial)
+    try {
+      await service.feedback(context, '新规律', 'inaccurate')
+      expect((await repository.load('user-a')).weak_points.slice(0, 3).map(point => point.archived)).toEqual([true, true, false])
+      await service.feedback(context, '旧规律', 'inaccurate')
+      expect((await repository.load('user-a')).weak_points.slice(0, 3).map(point => point.archived)).toEqual([false, false, false])
+    } finally { sessions.close(); vectors.close() }
+  })
+
   test('merging a backup preserves the most recent archive transition in either direction', async () => {
     const { service, repository, sessions, vectors } = await fixture([])
     const backup = defaultProfile()
