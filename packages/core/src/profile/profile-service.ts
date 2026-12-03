@@ -7,6 +7,7 @@ import type { CandidateProfilePort } from '../interview/ports.ts'
 import type { InterviewSession, TaskRecord } from '../interview/model.ts'
 import { fill } from '../interview/prompts.ts'
 import { defaultProfile, type CandidateProfile, type PendingProfileMemory, type ProfileViewMarker, type RetrospectiveResult, type WeakPoint } from './model.ts'
+import { salience } from './prompt-profile.ts'
 import type { ProfileDependencies, ProfileMemorySearchResult, ProfileUseCases } from './ports.ts'
 
 const INFER_ROLE_PROMPT = `根据以下简历内容，推断候选人最可能应聘的岗位名称。给出一个具体岗位，12 个汉字以内；学生可带实习生或校招后缀。只返回岗位名称，不要解释。\n\n{resume}`
@@ -250,12 +251,6 @@ function prepare(profile: CandidateProfile): void {
   const base = defaultProfile()
   profile.weak_points ||= []; profile.strong_points ||= []; profile.behavior_signals ||= {}; profile.topic_mastery ||= {}
   profile.stats = { ...base.stats, ...(profile.stats || {}), score_history: profile.stats?.score_history || [] }
-}
-
-function salience(point: WeakPoint): number {
-  const seen = String(point.last_seen || point.first_seen || '')
-  const age = seen ? Math.max(0, (Date.now() - new Date(seen).getTime()) / 86_400_000) : 0
-  return (0.5 ** (age / 30)) * (1 + Math.min(Math.log2(Number(point.times_seen || 1)), 2))
 }
 
 export function sm2Update(state: Record<string, unknown>, score: number, today = new Date()): Record<string, unknown> {
