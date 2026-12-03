@@ -21,12 +21,33 @@ export function salience(point: WeakPoint): number {
   return (0.5 ** (age / 30)) * (1 + Math.min(Math.log2(Number(point.times_seen || 1)), 2))
 }
 
+function wasLastFeedbackRefuted(point: WeakPoint): boolean {
+  if (!Array.isArray(point.history)) return false
+  let latestDate = ''
+  let refuted = false
+  for (const entry of point.history) {
+    const event = entry?.event
+    if (event !== 'user_confirmed' && event !== 'user_refuted') continue
+    const date = typeof entry.date === 'string' ? entry.date : ''
+    // An archive merge can append feedback older than the local history.
+    if (date < latestDate) continue
+    latestDate = date
+    refuted = event === 'user_refuted'
+  }
+  return refuted
+}
+
+function masteryScore(entry: Record<string, unknown>): number | undefined {
+  if (typeof entry.score === 'number') return entry.score
+  return typeof entry.level === 'number' ? entry.level * 20 : undefined
+}
+
 export function agentProfileView(profile: CandidateProfile) {
   const active = profile.weak_points.filter(point => !point.archived && !point.improved)
   const weakPoints = active.filter(point => point.source !== 'consolidated' && point.axis !== 'performance')
     .sort((left, right) => salience(right) - salience(left))
     .slice(0, 5)
-  const patterns = active.filter(point => point.source === 'consolidated')
+  const patterns = active.filter(point => point.source === 'consolidated' && !wasLastFeedbackRefuted(point))
     .sort((left, right) => (right.confidence || 0.7) - (left.confidence || 0.7))
     .slice(0, 3)
   const strengths = [...profile.strong_points]
@@ -40,7 +61,10 @@ export function agentProfileView(profile: CandidateProfile) {
     .sort(([, left], [, right]) => String(right.last_assessed || '').localeCompare(String(left.last_assessed || '')))
     .slice(0, 24)
 
-  const { total_sessions, resume_sessions, drill_sessions, job_prep_sessions, avg_score } = profile.stats
+  const {
+    total_sessions, resume_sessions, drill_sessions, job_prep_sessions,
+    recording_sessions, copilot_sessions, avg_score,
+  } = profile.stats
   return {
     target_role: promptText(profile.target_role, ITEM_TEXT_LIMIT),
     weak_points: weakPoints.map(promptPoint),
@@ -49,9 +73,12 @@ export function agentProfileView(profile: CandidateProfile) {
     negative_behavior_signals: behaviors.map(signal => promptText(signal.description, ITEM_TEXT_LIMIT)).filter(Boolean),
     topic_mastery: mastery.map(([topic, entry]) => ({
       topic: topic.slice(0, TOPIC_NAME_LIMIT),
-      score: Number(entry.score ?? Number(entry.level || 0) * 20),
+      score: masteryScore(entry),
     })),
-    stats: { total_sessions, resume_sessions, drill_sessions, job_prep_sessions, avg_score },
+    stats: {
+      total_sessions, resume_sessions, drill_sessions, job_prep_sessions,
+      recording_sessions, copilot_sessions, avg_score,
+    },
   }
 }
 

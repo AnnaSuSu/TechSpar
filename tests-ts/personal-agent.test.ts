@@ -81,7 +81,22 @@ describe('personal agent conversation', () => {
     savedProfile.weak_points = [
       { point: '已归档的薄弱点', archived: true },
       { point: '已改善的薄弱点', improved: true },
-      { point: '先说结论再给例子', source: 'consolidated', consolidates: ['PRIVATE_SUPPORTING_POINT'] },
+      {
+        point: '被用户否定的规律', source: 'consolidated', confidence: 0.7,
+        history: [
+          { date: '2026-11-25T00:00:00Z', event: 'user_refuted' },
+          { date: '2026-11-24T00:00:00Z', event: 'user_confirmed' },
+        ],
+      },
+      {
+        point: '用户重新确认的规律', source: 'consolidated', confidence: 0.6,
+        history: [
+          { date: '2026-11-25T00:00:00Z', event: 'user_confirmed' },
+          { date: '2026-11-24T00:00:00Z', event: 'user_refuted' },
+        ],
+      },
+      { point: '先说结论再给例子', source: 'consolidated', confidence: 0.55, consolidates: ['PRIVATE_SUPPORTING_POINT'] },
+      { point: '用数字说明结果', source: 'consolidated', confidence: 0.5 },
       ...activePoints,
     ]
     savedProfile.strong_points = [{ point: 'SQL 索引', topic: 'database', history: [{ evidence: 'RAW_STRENGTH_HISTORY' }] }]
@@ -92,8 +107,13 @@ describe('personal agent conversation', () => {
     savedProfile.topic_mastery = {
       python: { score: 81, retrospective: 'RAW_RETROSPECTIVE '.repeat(1000) },
       database: { level: 3 },
+      networking: { notes: '尚无量化评分' },
+      operating_systems: { score: 0, level: 3 },
     }
     savedProfile.stats.total_sessions = 7
+    savedProfile.stats.drill_sessions = 2
+    savedProfile.stats.recording_sessions = 3
+    savedProfile.stats.copilot_sessions = 2
     savedProfile.stats.avg_score = 7.5
     savedProfile.stats.score_history = [{ session_id: 'RAW_SCORE_HISTORY' }]
     savedProfile.session_extractions = Object.fromEntries(
@@ -121,14 +141,20 @@ describe('personal agent conversation', () => {
       const prompt = ai.messages[0]!.content
       expect(prompt).not.toMatch(/RAW_|PRIVATE_SUPPORTING_POINT|INTERNAL_VIEW_MARKER/)
       const profileText = prompt.split('## 用户画像\n')[1]!.split('\n\n## 最近低分题')[0]!
-      expect(JSON.parse(profileText)).toMatchObject({
+      const projectedProfile = JSON.parse(profileText)
+      expect(projectedProfile).toMatchObject({
         weak_points: activePoints.slice(0, 5).map(({ point, topic }) => ({ point, topic })),
-        cross_session_patterns: ['先说结论再给例子'],
+        cross_session_patterns: ['用户重新确认的规律', '先说结论再给例子', '用数字说明结果'],
         strong_points: [{ point: 'SQL 索引', topic: 'database' }],
         negative_behavior_signals: ['回答缺少结构'],
-        topic_mastery: [{ topic: 'python', score: 81 }, { topic: 'database', score: 60 }],
-        stats: { total_sessions: 7, avg_score: 7.5 },
+        stats: { total_sessions: 7, drill_sessions: 2, recording_sessions: 3, copilot_sessions: 2, avg_score: 7.5 },
       })
+      expect(projectedProfile.topic_mastery).toEqual([
+        { topic: 'python', score: 81 },
+        { topic: 'database', score: 60 },
+        { topic: 'networking' },
+        { topic: 'operating_systems', score: 0 },
+      ])
       expect(profileText.length).toBeLessThan(1000)
       expect(prompt).toContain('{"point":"到期薄弱点","topic":"python","source":"predicted","next_review":"2026-11-24"}')
     } finally {
