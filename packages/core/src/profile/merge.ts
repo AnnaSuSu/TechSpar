@@ -23,13 +23,32 @@ function mergeGeneric(local: unknown, archive: unknown): unknown {
 }
 function normalized(value: unknown): string { return String(value || '').toLocaleLowerCase().replace(/\s+/g, ' ').trim() }
 function recency(value: Record<string, unknown>): string { return ['last_seen', 'improved_at', 'archived_at', 'last_assessed', 'retrospective_at', 'updated_at'].map((key) => typeof value[key] === 'string' ? value[key] as string : '').sort().at(-1) || '' }
+function archiveStateTime(fact: Record<string, unknown>): number {
+  const event = fact.archived ? 'archived' : 'unarchived'
+  let latest = fact.archived && typeof fact.archived_at === 'string' ? Date.parse(fact.archived_at) : NaN
+  for (const entry of Array.isArray(fact.history) ? fact.history : []) {
+    if (entry?.event !== event || typeof entry.date !== 'string') continue
+    const at = Date.parse(entry.date)
+    if (Number.isFinite(at) && (!Number.isFinite(latest) || at > latest)) latest = at
+  }
+  return Number.isFinite(latest) ? latest : Date.parse(recency(fact)) || 0
+}
 function mergeFact(local: Record<string, unknown>, archive: Record<string, unknown>): Record<string, unknown> {
   const output = mergeGeneric(local, archive) as Record<string, unknown>
   output.first_seen = [local.first_seen, archive.first_seen].filter((value): value is string => typeof value === 'string' && Boolean(value)).sort()[0] || local.first_seen || archive.first_seen
   output.last_seen = [local.last_seen, archive.last_seen].filter((value): value is string => typeof value === 'string' && Boolean(value)).sort().at(-1) || local.last_seen || archive.last_seen
   output.times_seen = Math.max(Number(local.times_seen || 1), Number(archive.times_seen || 1))
   const newer = recency(archive) > recency(local) ? archive : local
-  for (const key of ['improved', 'improved_at', 'archived', 'archived_at', 'sr']) if (key in newer) output[key] = clone(newer[key])
+  for (const key of ['improved', 'improved_at', 'sr']) if (key in newer) output[key] = clone(newer[key])
+  if (typeof output.archived === 'boolean') {
+    let state = local
+    if (typeof local.archived !== 'boolean' || (typeof archive.archived === 'boolean' && archiveStateTime(archive) > archiveStateTime(local))) state = archive
+    output.archived = state.archived
+    for (const key of ['archived_at', 'archived_reason']) {
+      if (state.archived && key in state) output[key] = clone(state[key])
+      else delete output[key]
+    }
+  }
   for (const key of ['history', 'examples', 'consolidates']) if (Array.isArray(local[key]) && Array.isArray(archive[key])) { const list = mergeList(local[key] as unknown[], archive[key] as unknown[]); output[key] = key === 'examples' ? list.slice(-5) : list }
   return output
 }
