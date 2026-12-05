@@ -1,4 +1,5 @@
 import type { CandidateProfile } from './model.ts'
+import { isObservedWeakPoint, normalizePointText, PREDICTION_CONFIRMED, PREDICTION_DISPROVED, PREDICTION_EXPIRED, predictionHistory, predictionKey } from './predicted-weak-points.ts'
 import { correctUnsupportedPraise, linkedScoreSessions, mergeReviewImprovement } from './review-evidence.ts'
 import { attributeLegacyReviews, legacyReviewSnapshot, legacySessionByDay, replayReviewSchedule } from './spaced-repetition.ts'
 
@@ -59,10 +60,61 @@ type ReviewSources = {
   archiveSession: ReturnType<typeof legacySessionByDay>
   scoredSessions: ReadonlySet<string>
 }
+
+function mergePredictionArchiveState(merged: Record<string, unknown>, local: Record<string, unknown>, archive: Record<string, unknown>): void {
+  const pair = [local, archive]
+  const disproved = pair.filter(point => point.archived && point.archived_reason === PREDICTION_DISPROVED)
+    .sort((a, b) => archiveStateTime(b) - archiveStateTime(a))[0]
+  if (disproved) {
+    Object.assign(merged, { archived: true, archived_at: disproved.archived_at, archived_reason: PREDICTION_DISPROVED })
+  } else if (merged.archived_reason === PREDICTION_EXPIRED) {
+    const expired = pair.find(point => point.archived && point.archived_reason === PREDICTION_EXPIRED)
+    const renewed = pair.find(point => !point.archived && Date.parse(String(point.last_seen)) > Date.parse(String(expired?.last_seen)))
+    if (renewed) {
+      merged.archived = false
+      delete merged.archived_at
+      delete merged.archived_reason
+    }
+  }
+}
+
+function combineObservedAndPredicted(points: Record<string, unknown>[]): Record<string, unknown>[] {
+  type Owners = Map<string, Record<string, unknown> | null>
+  const owners: Owners = new Map()
+  const activeNames: Owners = new Map()
+  function addOwner(index: Owners, key: string, point: Record<string, unknown>): void {
+    if (!index.has(key)) index.set(key, point)
+    else if (index.get(key) !== point) index.set(key, null)
+  }
+  for (const point of points) {
+    if (!isObservedWeakPoint(point) || typeof point.point !== 'string') continue
+    addOwner(owners, predictionKey(point.topic, point.point), point)
+    if (!point.archived) addOwner(activeNames, normalizePointText(point.point), point)
+    if (Array.isArray(point.history)) {
+      for (const entry of point.history) {
+        // A promotion can move the point from the job name to a knowledge domain.
+        if (entry?.event === PREDICTION_CONFIRMED && typeof entry.prediction === 'string') addOwner(owners, predictionKey(entry.role, entry.prediction), point)
+      }
+    }
+  }
+  return points.filter(point => {
+    if (point.source !== 'predicted' || typeof point.point !== 'string') return true
+    const key = predictionKey(point.topic, point.point)
+    const observed = owners.has(key) ? owners.get(key) : !point.archived && activeNames.get(normalizePointText(point.point))
+    if (!observed) return true
+    const history = predictionHistory(point.history)
+    if (history.length) observed.history = mergeList(Array.isArray(observed.history) ? observed.history : [], history)
+    return false
+  })
+}
+
 function mergeFacts(local: unknown, archive: unknown, reviews?: ReviewSources): Array<Record<string, unknown>> {
   const output = (Array.isArray(local) ? local : []).filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object' && !Array.isArray(item)))
     .map(item => clone(reviews ? attributeLegacyReviews(item, reviews.localSession) : item))
-  const key = (item: Record<string, unknown>) => `${normalized(item.topic)}\0${normalized(item.point)}${reviews && item.source === 'consolidated' ? '\0consolidated' : ''}`
+  const key = (item: Record<string, unknown>) => {
+    if (reviews && item.source === 'predicted' && typeof item.point === 'string') return `${predictionKey(item.topic, item.point)}\0predicted`
+    return `${normalized(item.topic)}\0${normalized(item.point)}${reviews && item.source === 'consolidated' ? '\0consolidated' : ''}`
+  }
   const index = new Map(output.map((item, position) => [key(item), position]))
   for (const item of (Array.isArray(archive) ? archive : [])) {
     if (!item || typeof item !== 'object' || Array.isArray(item)) continue
@@ -71,22 +123,26 @@ function mergeFacts(local: unknown, archive: unknown, reviews?: ReviewSources): 
     if (position === undefined) { index.set(marker, output.length); output.push(clone(source)); continue }
     let previous = output[position]!
     let incoming = source
-    if (reviews && (previous.sr_baseline != null || incoming.sr_baseline != null)) {
+    if (reviews && isObservedWeakPoint(previous) && isObservedWeakPoint(incoming) && (previous.sr_baseline != null || incoming.sr_baseline != null)) {
       previous = legacyReviewSnapshot(previous, source, reviews.localSession)
       incoming = legacyReviewSnapshot(incoming, output[position]!, reviews.archiveSession)
     }
     const merged = mergeFact(previous, incoming)
-    if (reviews && merged.source !== 'consolidated' && merged.axis !== 'performance') {
-      replayReviewSchedule(merged, [previous, incoming])
-      mergeReviewImprovement(merged, previous, incoming, reviews.scoredSessions)
+    if (reviews) {
+      if (merged.source === 'predicted') mergePredictionArchiveState(merged, previous, incoming)
+      else if (isObservedWeakPoint(merged)) {
+        replayReviewSchedule(merged, [previous, incoming])
+        mergeReviewImprovement(merged, previous, incoming, reviews.scoredSessions)
+      }
     }
     output[position] = merged
   }
   // A single pre-fix archive can already contain both copies of a scored session.
   if (reviews) {
     for (const point of output) {
-      if (point.source !== 'consolidated' && point.axis !== 'performance') correctUnsupportedPraise(point, reviews.scoredSessions)
+      if (isObservedWeakPoint(point)) correctUnsupportedPraise(point, reviews.scoredSessions)
     }
+    return combineObservedAndPredicted(output)
   }
   return output
 }

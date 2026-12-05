@@ -22,6 +22,23 @@ export function isKnowledgeAxis(item: ExposurePoint | null | undefined) {
   return item?.axis !== "performance";
 }
 
+export function isObservedKnowledgePoint(item: ExposurePoint) {
+  return isKnowledgeAxis(item) && !item.archived && item.source !== "predicted" && item.source !== "consolidated";
+}
+
+export function isActiveObservedWeakPoint(item: ExposurePoint) {
+  return isObservedKnowledgePoint(item) && !item.improved;
+}
+
+export function hasProfileTrainingData(profile: ProfileData | null) {
+  return !!profile && (
+    (profile.stats?.total_sessions || 0) > 0 ||
+    (profile.stats?.total_answers || 0) > 0 ||
+    (profile.weak_points || []).some((item) => item.source !== "predicted") ||
+    (profile.strong_points || []).length > 0
+  );
+}
+
 export function getMasteryScore(
   data: TopicMasteryData | null | undefined
 ): number | null {
@@ -213,23 +230,19 @@ export function buildVisitDelta(
   if (!since || !marker) return null;
 
   const weakPoints = profile.weak_points || [];
-  const isActive = (item: ExposurePoint) =>
-    !item.improved && !item.archived && isKnowledgeAxis(item);
-
   const newWeak = weakPoints.filter(
     (item) =>
-      item.source !== "consolidated" &&
-      isActive(item) &&
+      isActiveObservedWeakPoint(item) &&
       toTimestamp(item.first_seen) > since
   );
   const newPatterns = weakPoints.filter(
     (item) =>
       item.source === "consolidated" &&
-      isActive(item) &&
+      !item.improved && !item.archived && isKnowledgeAxis(item) &&
       toTimestamp(item.first_seen) > since
   );
   const newlyImproved = weakPoints.filter(
-    (item) => item.improved && toTimestamp(item.improved_at) > since
+    (item) => isObservedKnowledgePoint(item) && item.improved && toTimestamp(item.improved_at) > since
   );
 
   const masteryChanges: Array<{
@@ -326,7 +339,7 @@ export function buildDomainInsights(
   (profile.weak_points || [])
     .filter(
       (item): item is ProfileData["weak_points"][number] & { topic: string } =>
-        !item.improved && !item.archived && !!item.topic && realTopics.has(item.topic)
+        isActiveObservedWeakPoint(item) && !!item.topic && realTopics.has(item.topic)
     )
     .forEach((item) => {
       const existing = domainMap.get(item.topic) || {
@@ -348,7 +361,7 @@ export function buildDomainInsights(
   (profile.strong_points || [])
     .filter(
       (item): item is ProfileData["strong_points"][number] & { topic: string } =>
-        !!item.topic && realTopics.has(item.topic)
+        isKnowledgeAxis(item) && !!item.topic && realTopics.has(item.topic)
     )
     .forEach((item) => {
       const existing = domainMap.get(item.topic) || {
