@@ -5,10 +5,15 @@ import { enumValue, finiteNumber, objectArray, record, requiredText, textValue, 
 import { STRUCTURED_CHAT_OPTIONS } from '../provider/ports.ts'
 import type { CandidateProfilePort } from '../interview/ports.ts'
 import type { InterviewSession, TaskRecord } from '../interview/model.ts'
+import type { TopicMap } from '../knowledge/model.ts'
 import { fill } from '../interview/prompts.ts'
 import { defaultProfile, type CandidateProfile, type PendingProfileMemory, type ProfileViewMarker, type RetrospectiveResult, type WeakPoint } from './model.ts'
 import { salience } from './prompt-profile.ts'
+import { decisiveScore, replayReviewSchedule } from './spaced-repetition.ts'
+import { correctUnsupportedPraise, linkedScoreSessions, preserveLegacyImprovement, reviewDecision, reviewEvidenceDate } from './review-evidence.ts'
 import type { ProfileDependencies, ProfileMemorySearchResult, ProfileUseCases } from './ports.ts'
+
+export { sm2Update } from './spaced-repetition.ts'
 
 const INFER_ROLE_PROMPT = `根据以下简历内容，推断候选人最可能应聘的岗位名称。给出一个具体岗位，12 个汉字以内；学生可带实习生或校招后缀。只返回岗位名称，不要解释。\n\n{resume}`
 const EXTRACT_PROMPT = `你是面试教练分析引擎。根据本次面试记录提取结构化洞察。不要把表达习惯混入知识弱点，不得编造记录中没有的事实。\n\n模式：{mode}\n领域：{topic}\n对话：\n{transcript}\n\n逐题评分：\n{scores}\n\n现有行为信号（尽量复用 ID）：\n{existing_behavior_signals}\n\n复盘：\n{review}\n\n只返回 JSON：{"session_summary":"摘要","weak_points":[{"point":"具体知识薄弱点","topic":"领域"}],"strong_points":[{"point":"具体知识强项","topic":"领域"}],"behavior_signals":[{"action":"ADD|UPDATE|IMPROVE|NOOP","id":"reasoning.example","namespace":"reasoning","polarity":"negative","description":"行为描述","snippet":"本次新证据","evidence_snippet":"改善证据"}],"topic_mastery":{"notes":"掌握情况"},"avg_score":7,"dimension_scores":{"technical_depth":7,"project_articulation":7,"communication":7,"problem_solving":7}}。仅 resume 模式返回四维 dimension_scores，其他模式省略。avg_score 为有效维度的平均分，保留一位小数。行为信号按 action 提供内容：ADD 必须有非空 description 和 snippet；UPDATE 必须有非空 snippet；IMPROVE 必须有非空 evidence_snippet；NOOP 不应用变更。各 action 不适用的文本字段可以省略或填空字符串，但不能使用 null、对象或数组。`
@@ -277,23 +282,6 @@ function matchesExistingPattern(pattern: WeakPoint, statement: string, support: 
   return previous.size === support.size && [...previous].every(text => support.has(text))
 }
 
-function markImproved(point: WeakPoint, now: string, evidence: string): void {
-  if (point.improved) return
-  point.improved = true; point.improved_at = now
-  history(point).push({ date: now, event: 'improved', ...(evidence ? { evidence } : {}) })
-}
-
-function markRegressed(point: WeakPoint, now: string, evidence: string): void {
-  if (!point.improved) return
-  point.improved = false
-  history(point).push({ date: now, event: 'regressed', ...(evidence ? { evidence } : {}) })
-}
-
-function reviewWeakPoint(point: WeakPoint, score: number, now: string, evidence: string): void {
-  point.sr = sm2Update(object(point.sr), score, new Date(now))
-  history(point).push({ date: now, event: 'reviewed', score, ...(evidence ? { evidence } : {}) })
-}
-
 function behaviorSummary(profile: CandidateProfile): string {
   const entries = Object.entries(profile.behavior_signals)
   if (!entries.length) return '暂无'
@@ -317,35 +305,90 @@ function prepare(profile: CandidateProfile): void {
   profile.stats = { ...base.stats, ...(profile.stats || {}), score_history: profile.stats?.score_history || [] }
 }
 
-export function sm2Update(state: Record<string, unknown>, score: number, today = new Date()): Record<string, unknown> {
-  const quality = score <= 2 ? 0 : score <= 4 ? 2 : score <= 5 ? 3 : score <= 7 ? 4 : 5
-  let ease = Number(state.ease_factor || 2.5)
-  let repetitions = Number(state.repetitions || 0)
-  let interval: number
-  if (quality >= 3) { interval = repetitions === 0 ? 1 : repetitions === 1 ? 3 : Math.trunc(Number(state.interval_days || 1) * ease); repetitions += 1 }
-  else { interval = 1; repetitions = 0 }
-  ease = Math.max(1.3, ease + (0.1 - (5 - quality) * (0.08 + (5 - quality) * 0.02)))
-  const next = new Date(today.getTime()); next.setUTCDate(next.getUTCDate() + interval)
-  return { interval_days: interval, ease_factor: Math.round(ease * 100) / 100, repetitions, next_review: next.toISOString().slice(0, 10), last_score: score }
-}
-
-type ScoredObservation = { text: string; score: number; evidence: string }
+type ScoredObservation = { text: string; domains: string[]; score: number; evidence: string }
 
 function scoredObservations(session: InterviewSession): ScoredObservation[] {
   const questions = new Map(session.questions.map((question) => [String(question.id), question]))
+  const topics = new Map<string, { point: string; domain: string }>()
+  if (session.mode === 'recording' && Array.isArray(session.overall?.topics_covered)) {
+    for (const raw of session.overall.topics_covered) {
+      const item = object(raw)
+      if (item.id != null && text(item.topic)) topics.set(String(item.id), { point: text(item.topic), domain: text(item.domain) })
+    }
+  }
   return session.scores.flatMap((raw) => {
     const score = number(raw.score); if (score === undefined) return []
-    const question = questions.get(String(raw.question_id))
-    const weak = typeof raw.weak_point === 'string' ? raw.weak_point : text(object(raw.weak_point).point)
-    const point = text(weak) || text(question?.focus_area) || text(question?.question)
+    const id = String(raw.question_id)
+    const question = questions.get(id)
+    const recorded = topics.get(id)
+    const weak = object(raw.weak_point)
+    const point = text(raw.weak_point) || text(weak.point) || text(question?.focus_area) || text(question?.question) || recorded?.point
     if (!point) return []
-    return [{ text: point, score, evidence: `${question?.question || point} (${score}/10)` }]
+    const domains = [text(weak.topic), text(question?.topic), recorded?.domain || '']
+    return [{ text: point, domains, score, evidence: `${question?.question || point} (${score}/10)` }]
   })
 }
 
-function scoreForText(point: string, observations: readonly ScoredObservation[], vectors: Map<string, Float32Array>, fallback: number): number {
-  const match = bestTextMatch(point, observations.map((item) => item.text), vectors, REVIEW_SIMILARITY)
-  return match === undefined ? fallback : observations[match]!.score
+type ReviewCandidate = { text: string; target: WeakPoint }
+function storedName(target: WeakPoint): ReviewCandidate { return { text: target.point, target } }
+
+function topicOwners(topics: TopicMap): Map<string, string | undefined> {
+  const owners = new Map<string, string | undefined>()
+  for (const [key, topic] of Object.entries(topics)) {
+    for (const label of [topic.name, topic.dir]) {
+      if (label) owners.set(label, owners.has(label) && owners.get(label) !== key ? undefined : key)
+    }
+  }
+  for (const key of Object.keys(topics)) owners.set(key, key)
+  return owners
+}
+
+type ReviewEvidence = {
+  extracted?: { evidence: string; score: number }
+  scored?: ScoredObservation
+  strength?: string
+}
+
+function applyReviewEvidence(point: WeakPoint, { extracted, scored, strength }: ReviewEvidence, sessionId: string, date: string, now: string, scoredSessions: ReadonlySet<string>): void {
+  const entries = history(point)
+  if (entries.some(entry => entry?.session_id === sessionId)) return
+  preserveLegacyImprovement(point, entries)
+
+  const review = scored ?? extracted
+  if (review) {
+    const negative = Boolean(extracted) || review.score < 5
+    const evidence = extracted?.evidence ?? review.evidence
+    if (negative) {
+      if (extracted && point.archived) unarchive(point, now)
+      const at = Date.parse(date)
+      if (!point.first_seen || Date.parse(point.first_seen) > at) point.first_seen = date
+      if (!(Date.parse(point.last_seen || '') > at)) point.last_seen = date
+      point.times_seen = Number(point.times_seen ?? 1) + 1
+    }
+    entries.push({ date, event: 'reviewed', session_id: sessionId, score: review.score, evidence, sm2: true, ...(negative && { negative_evidence: true }) })
+    replayReviewSchedule(point)
+    if (!negative && review.score < 8) {
+      correctUnsupportedPraise(point, scoredSessions)
+      return
+    }
+  } else if (strength) {
+    entries.push({ date, event: 'positive_evidence', session_id: sessionId, evidence: strength })
+  }
+  const decision = reviewDecision(point, { linkedScoreSessions: scoredSessions, freshPraiseId: !review && strength ? sessionId : undefined })
+  if (!decision) return
+  if (decision.kind === 'neutral') {
+    point.improved = false
+    return
+  }
+  const improved = decision.kind !== 'negative'
+  const effectiveDate = new Date(decision.at).toISOString()
+  if (Boolean(point.improved) === improved && (!improved || point.improved_at === effectiveDate)) return
+  point.improved = improved
+  if (improved) point.improved_at = effectiveDate
+  const event = improved ? 'improved' : 'regressed'
+  if (!entries.some(entry => entry?.event === event && entry.session_id === decision.id && entry.date === effectiveDate)) {
+    entries.push({ date: effectiveDate, event, session_id: decision.id, evidence: decision.evidence })
+  }
 }
 
 function applyBehaviorOps(profile: CandidateProfile, rawOps: unknown[], sessionId: string, now: string): void {
@@ -541,7 +584,7 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
   async get(context: RequestContext): Promise<CandidateProfile> {
     const userId = id(context)
     const profile = await this.profile(userId)
-    const { _pending_memory: _, ...publicProfile } = profile
+    const { _pending_memory: _, _linked_score_sessions: _scored, ...publicProfile } = profile
     return { ...publicProfile, due_reviews: (await this.dueReviews(context)).map((point) => ({ point: point.point, topic: point.topic, next_review: object(point.sr).next_review })) }
   }
 
@@ -735,7 +778,6 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
     }
     await assertContextActive(context)
     if (!extraction) throw new Error('画像提取失败')
-    const now = new Date().toISOString()
     const weak = (Array.isArray(extraction.weak_points) ? extraction.weak_points : []).map(object).filter((item) => text(item.point))
     const strong = (Array.isArray(extraction.strong_points) ? extraction.strong_points : []).map(object).filter((item) => text(item.point))
     const observations = scoredObservations(input.session)
@@ -745,52 +787,112 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
     ]
     const vectors = await this.vectorsFor(input.userId, embeddingTexts, 'profile-update', context)
     const overallScore = number(object(input.session.overall).avg_score) ?? number(extraction.avg_score) ?? roundedAverage(input.session.scores.map((score) => number(score.score)).filter((score): score is number => score !== undefined)) ?? 5
+    const fixedTopic = input.session.topic
+    let topics: TopicMap = {}
+    if (!fixedTopic || before.weak_points.some(point => point.topic && point.topic !== fixedTopic)) {
+      // A missing catalogue still permits exact stored topic labels.
+      try { topics = await this.deps.knowledgeStore.loadTopics(input.userId) }
+      catch { await assertContextActive(context) }
+    }
+    const owners = topicOwners(topics)
+
+    // An ambiguous observation (null) cannot establish a new weakness.
+    // An unmatched observation (undefined) can.
+    function matchPoint(query: string, hints: string[], candidates: ReviewCandidate[], threshold: number): WeakPoint | null | undefined {
+      const storedTopic = (entry: ReviewCandidate) => owners.get(text(entry.target.topic)) ?? text(entry.target.topic)
+      const labels = hints.filter(hint => hint && hint !== '综合')
+      const knownTopics = new Set(labels.map(label => owners.get(label)).filter(Boolean))
+      if (!fixedTopic && knownTopics.size > 1) return null
+      const [knownTopic] = knownTopics
+      const scoped = !fixedTopic && knownTopic ? candidates.filter(entry => storedTopic(entry) === knownTopic) : candidates
+      const index = bestTextMatch(query, scoped.map(entry => entry.text), vectors, threshold)
+      if (index === undefined) {
+        if (fixedTopic || !knownTopic) return undefined
+        // Job predictions carry a role, not a knowledge domain. Only fall
+        // back to one when no in-domain observation matched.
+        const predictions = candidates.filter(entry => entry.target.source === 'predicted' && !owners.has(text(entry.target.topic)))
+        const exact = predictions.filter(entry => normalized(entry.text) === normalized(query))
+        const matching = exact.length ? exact : predictions.filter(entry => cosine(vectors.get(query), vectors.get(entry.text)) >= threshold)
+        const targets = new Set(matching.map(entry => entry.target))
+        return targets.size === 1 ? matching[0]!.target : undefined
+      }
+      const match = scoped[index]!
+      if (!fixedTopic && !knownTopic) {
+        const name = normalized(match.text)
+        const point = normalized(match.target.point)
+        const exact = normalized(query) === name
+        const sameName = scoped.filter(entry => normalized(entry.text) === name || (!exact && normalized(entry.target.point) === point))
+        if (sameName.some(entry => storedTopic(entry) !== storedTopic(match))) {
+          // An unregistered label can break a tie between these names. An
+          // unrelated point with that label cannot restrict the whole search.
+          const direct = sameName.filter(entry => labels.some(label => !owners.has(label) && entry.target.topic === label))
+          return new Set(direct.map(storedTopic)).size === 1 ? direct[0]!.target : null
+        }
+      }
+      return match.target
+    }
 
     const applied = await this.deps.repository.update(input.userId, async (profile) => {
       await assertContextActive(context)
       // The initial load happens before LLM/embedding I/O; recheck under the repository lock.
       const existing = object(object(profile.session_extractions)[input.session.session_id])
-      if (Object.hasOwn(object(profile.session_extractions), input.session.session_id)) return { extraction: existing, pending: profile._pending_memory?.[input.session.session_id], fresh: false }
+      if (Object.hasOwn(object(profile.session_extractions), input.session.session_id)) return { extraction: existing, pending: profile._pending_memory?.[input.session.session_id] }
       prepare(profile)
-      const reviewed = new Set<WeakPoint>()
+      const now = new Date().toISOString()
+      const evidenceDate = reviewEvidenceDate(input.session, now)
+      const scoredSessions = linkedScoreSessions(profile)
+      if (observations.length) scoredSessions.add(input.session.session_id)
+      if (scoredSessions.size) profile._linked_score_sessions = [...scoredSessions]
+      const evidence = new Map<WeakPoint, ReviewEvidence>()
+      function evidenceFor(point: WeakPoint): ReviewEvidence {
+        const current = evidence.get(point) ?? {}
+        evidence.set(point, current)
+        return current
+      }
+      const knowledgePoints = () => profile.weak_points.filter(point => point.source !== 'consolidated' && point.axis !== 'performance')
+      const inSessionTopic = (point: WeakPoint) => !fixedTopic || point.topic === fixedTopic || (point.source !== 'predicted' && owners.get(text(point.topic)) === fixedTopic)
+      const extractedNames: ReviewCandidate[] = []
       for (const item of weak) {
-        const point = text(item.point); const topic = text(item.topic) || input.session.topic || ''
-        const candidates = profile.weak_points.filter((value) => value.source !== 'consolidated' && value.axis !== 'performance')
-        const match = bestTextMatch(point, candidates.map((value) => value.point), vectors, WEAK_POINT_SIMILARITY)
-        const score = number(item.score) ?? scoreForText(point, observations, vectors, overallScore)
-        if (match !== undefined) {
-          const existing = candidates[match]!
-          if (existing.archived) unarchive(existing, now)
-          markRegressed(existing, now, point)
-          existing.last_seen = now; existing.times_seen = Number(existing.times_seen || 1) + 1
-          reviewWeakPoint(existing, score, now, point); reviewed.add(existing)
-        } else {
-          const created: WeakPoint = { ...item, point, topic, source: text(item.source) || 'observed', first_seen: now, last_seen: now, times_seen: 1, improved: false, sr: sm2Update({}, score, new Date(now)), history: [{ date: now, event: 'reviewed', score, evidence: point }] }
-          profile.weak_points.push(created); reviewed.add(created)
+        const point = text(item.point)
+        const extractedTopic = text(item.topic)
+        const knowledge = knowledgePoints()
+        let target = matchPoint(point, [extractedTopic], knowledge.filter(inSessionTopic).map(storedName), WEAK_POINT_SIMILARITY)
+        if (target === null) continue
+        if (!target && fixedTopic) {
+          // Predicted entries store a job title. Preserve their extraction match
+          // without claiming an observation from a different knowledge domain.
+          const predictions = knowledge.filter(value => value.source === 'predicted' && (!owners.has(text(value.topic)) || owners.get(text(value.topic)) === fixedTopic))
+          target = matchPoint(point, [extractedTopic], predictions.map(storedName), WEAK_POINT_SIMILARITY)
         }
+        if (!target) {
+          target = { ...item, point, topic: fixedTopic || owners.get(extractedTopic) || extractedTopic, source: text(item.source) || 'observed', first_seen: evidenceDate, times_seen: 0, improved: false, sr: {}, history: [] }
+          profile.weak_points.push(target)
+        }
+        evidenceFor(target).extracted = { evidence: point, score: number(item.score) ?? overallScore }
+        extractedNames.push({ text: point, target })
       }
 
+      // Score the stored name and each name used for it in this extraction.
+      // This also links a legacy topic label to its questions for this review.
+      const candidates = knowledgePoints().filter(inSessionTopic)
+      const scoreTargets = new Set([...candidates, ...evidence.keys()])
+      const scoreCandidates = [...scoreTargets].map(storedName).concat(extractedNames)
       for (const observation of observations) {
-        const candidates = profile.weak_points.filter((point) => point.source !== 'consolidated' && point.axis !== 'performance' && (!input.session.topic || point.topic === input.session.topic))
-        const match = bestTextMatch(observation.text, candidates.map((point) => point.point), vectors, REVIEW_SIMILARITY)
-        if (match === undefined) continue
-        const point = candidates[match]!
-        if (!reviewed.has(point)) {
-          if (observation.score < 5) { markRegressed(point, now, observation.evidence); point.last_seen = now; point.times_seen = Number(point.times_seen || 1) + 1 }
-          reviewWeakPoint(point, observation.score, now, observation.evidence); reviewed.add(point)
-        }
-        if (observation.score >= 8) markImproved(point, now, observation.evidence)
-        else if (observation.score < 5) markRegressed(point, now, observation.evidence)
+        const target = matchPoint(observation.text, observation.domains, scoreCandidates, REVIEW_SIMILARITY)
+        if (!target) continue
+        const current = evidenceFor(target)
+        current.scored = decisiveScore(current.scored, observation)
       }
 
+      const unscoredCandidates = scoredSessions.has(input.session.session_id) ? [] : candidates.filter(point => !point.archived && point.source !== 'predicted').map(storedName)
       for (const item of strong) {
         const point = text(item.point); const topic = text(item.topic) || input.session.topic || ''
-        const candidates = profile.weak_points.filter((value) => value.source !== 'consolidated' && !value.archived && (!topic || value.topic === topic))
-        const weakMatch = bestTextMatch(point, candidates.map((value) => value.point), vectors, REVIEW_SIMILARITY)
-        if (weakMatch !== undefined) markImproved(candidates[weakMatch]!, now, point)
+        const target = matchPoint(point, [topic], unscoredCandidates, REVIEW_SIMILARITY)
+        if (target) evidenceFor(target).strength = point
         const strongMatch = bestTextMatch(point, profile.strong_points.map((value) => value.point), vectors, 0.8)
         if (strongMatch === undefined) profile.strong_points.push({ ...item, point, topic, first_seen: now })
       }
+      for (const [point, collected] of evidence) applyReviewEvidence(point, collected, input.session.session_id, evidenceDate, now, scoredSessions)
 
       applyBehaviorOps(profile, Array.isArray(extraction!.behavior_signals) ? extraction!.behavior_signals : [], input.session.session_id, now)
       updateMastery(profile, input.session, extraction!, now)
@@ -803,11 +905,11 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
       profile._pending_memory[input.session.session_id] = pending
       trimExtractions(profile)
       profile.updated_at = now
-      return { extraction: extraction!, pending, fresh: true }
+      return { extraction: extraction!, pending, appliedAt: now }
     })
 
     await this.projectSessionMemory(input.userId, input.session.session_id, applied.pending, context)
-    if (applied.fresh) await this.consolidate(input.userId, now, context)
+    if (applied.appliedAt) await this.consolidate(input.userId, applied.appliedAt, context)
     return applied.extraction
   }
 }

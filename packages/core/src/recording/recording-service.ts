@@ -156,7 +156,11 @@ export class RecordingService implements RecordingUseCases {
         ], STRUCTURED_CHAT_OPTIONS))
         await assertContextActive(request)
         const pairs = validateRecordingStructure(structured)
-        const questions: InterviewQuestion[] = pairs.map((pair) => ({ id: pair.id as string | number, question: String(pair.question), difficulty: 3, focus_area: typeof pair.focus_area === 'string' ? pair.focus_area : '' }))
+        const questions: InterviewQuestion[] = pairs.map((pair) => ({
+          id: pair.id as string | number, question: String(pair.question), difficulty: 3,
+          focus_area: typeof pair.focus_area === 'string' ? pair.focus_area : '',
+          ...(typeof pair.topic === 'string' && { topic: pair.topic }),
+        }))
         const answers: InterviewAnswer[] = pairs.map((pair) => ({ question_id: pair.id as string | number, answer: pair.answer as string }))
         await this.deps.sessions.saveQuestions(session.session_id, session.user_id, questions)
         await this.deps.sessions.saveAnswers(session.session_id, session.user_id, answers)

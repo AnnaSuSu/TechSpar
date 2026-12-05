@@ -51,6 +51,8 @@ export type CandidateProfile = {
   due_reviews?: Array<Record<string, unknown>>
   /** Internal retry state; excluded from profile responses and agent context. */
   _pending_memory?: Record<string, PendingProfileMemory>
+  /** Sessions with at least one score linked to a question or recording topic. */
+  _linked_score_sessions?: string[]
   [key: string]: unknown
 }
 

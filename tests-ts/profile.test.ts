@@ -13,6 +13,7 @@ import {
   type ProfileDependencies,
   type RequestContext,
   type TextGenerationUseCases,
+  type TopicMap,
 } from '@techspar/core'
 import { BunInterviewSessionRepository, BunKnowledgeVectorRepository } from '@techspar/db'
 import { FileCandidateProfileRepository } from '@techspar/platform'
@@ -40,7 +41,7 @@ function embedding(text: string): Float32Array {
   return Float32Array.from([0, 0, 0, 0, 0, 1])
 }
 
-async function fixture(replies: string[]) {
+async function fixture(replies: string[], topics: TopicMap = {}) {
   const root = await directory()
   const path = join(root, 'techspar.db')
   const repository = new FileCandidateProfileRepository(root)
@@ -54,7 +55,7 @@ async function fixture(replies: string[]) {
     async get() { return undefined },
   }
   const resume: ProfileDependencies['resume'] = { async status() { return { has_resume: false } }, async file() { throw new Error() }, async upload() { throw new Error() }, async delete() { throw new Error() }, async text() { return '' }, async parse() { throw new Error() }, async transcribe() { throw new Error() } }
-  const knowledgeStore: ProfileDependencies['knowledgeStore'] = { async loadTopics() { return {} }, async saveTopics() {}, async ensureTopic() {}, async listCore() { return [] }, async writeCore() {}, async deleteCore() { return false }, async readHighFrequency() { return '' }, async writeHighFrequency() {} }
+  const knowledgeStore: ProfileDependencies['knowledgeStore'] = { async loadTopics() { return topics }, async saveTopics() {}, async ensureTopic() {}, async listCore() { return [] }, async writeCore() {}, async deleteCore() { return false }, async readHighFrequency() { return '' }, async writeHighFrequency() {} }
   const service = new ProfileService({ repository, sessions, tasks, ai, embeddings, vectors, resume, knowledgeStore })
   return { service, repository, sessions, vectors, embeddings, embeddingInputs }
 }
@@ -69,6 +70,69 @@ function reviewedSession(input: Partial<InterviewSession> = {}): InterviewSessio
 }
 
 describe('profile persistence', () => {
+  for (const soloDay of [1, 2]) test(`merging three archives cannot replace the invalidated solo praise on day ${soloDay}`, async () => {
+    const point = { point: 'GIL 机制', topic: 'python', source: 'session', improved: false }
+    const extraction = JSON.stringify({ session_summary: '复盘', weak_points: [], strong_points: [point], behavior_signals: [] })
+    const initial = defaultProfile(); initial.weak_points = [point]
+    const date = (day: number) => `2020-04-0${day}T12:00:00.000Z`
+    const resume = (day: number, id: string) => reviewedSession({ session_id: id, mode: 'resume', topic: null, created_at: date(day), questions: [], scores: [] })
+    const oldSolo = reviewedSession({
+      session_id: 'solo', mode: 'recording', topic: null, created_at: date(soloDay), meta: { recording_mode: 'solo' },
+      questions: [], scores: [{ question_id: 1, score: 7 }], overall: { avg_score: 7 },
+    })
+    const linkedSolo = { ...oldSolo, overall: { ...oldSolo.overall, topics_covered: [{ id: 1, topic: point.point, score: 7 }] } }
+    async function train(profile: CandidateProfile, sessions: InterviewSession[]) {
+      const device = await fixture(sessions.map(() => extraction))
+      try {
+        await device.repository.save('user-a', profile)
+        for (const session of sessions) await device.service.afterReview({ userId: 'user-a', session })
+        return await device.repository.load('user-a')
+      } finally { device.sessions.close(); device.vectors.close() }
+    }
+    const legacy = await train(initial, soloDay === 1 ? [oldSolo, resume(3, 'first')] : [resume(1, 'first'), oldSolo])
+    const scored = await train(initial, [linkedSolo])
+    const independent = await train(initial, [resume(soloDay === 1 ? 2 : 3, 'independent')])
+    expect(legacy.weak_points[0]!.improved).toBeTrue()
+    const orders = [
+      [legacy, scored, independent], [legacy, independent, scored], [scored, legacy, independent],
+      [scored, independent, legacy], [independent, legacy, scored], [independent, scored, legacy],
+    ]
+    for (const order of orders) {
+      const legacyOrder = structuredClone(order)
+      for (const profile of legacyOrder) {
+        for (const entry of profile.weak_points[0]!.history as Record<string, unknown>[]) delete entry.supported_by
+      }
+      for (const sources of [order, legacyOrder]) {
+        const merged = sources.reduce(mergeProfiles)
+        expect(merged.weak_points[0]!.improved).toBeFalse()
+        expect(sources.reduce(mergeProfiles, merged).weak_points[0]!.improved).toBeFalse()
+      }
+    }
+    const retrained = await train(orders[0]!.reduce(mergeProfiles), [resume(4, 'fresh')])
+    expect(retrained.weak_points[0]).toMatchObject({ improved: true, improved_at: date(4) })
+    expect(mergeProfiles(retrained, scored).weak_points[0]).toMatchObject({ improved: true, improved_at: date(4) })
+    // This device actually saw both eligible resume sessions, even when its
+    // immediate predecessor was the recording later found to have a score.
+    const trainedTogether = await train(legacy, [resume(4, 'same-device')])
+    expect(mergeProfiles(trainedTogether, scored).weak_points[0]).toMatchObject({ improved: true, improved_at: date(4) })
+  })
+
+  test('a standalone legacy archive preserves a praise improvement earned independently of a conflicting score', () => {
+    const archive = defaultProfile()
+    const improvedAt = '2020-04-04T12:00:00.000Z'
+    archive.weak_points = [{ point: 'GIL', improved: true, improved_at: improvedAt, history: [
+      { event: 'positive_evidence', date: '2020-04-01', session_id: 'valid-first' },
+      { event: 'positive_evidence', date: '2020-04-03', session_id: 'solo' },
+      { event: 'reviewed', date: '2020-04-03', session_id: 'solo', score: 7 },
+      { event: 'positive_evidence', date: improvedAt, session_id: 'valid-last' },
+      { event: 'improved', date: improvedAt, session_id: 'valid-last' },
+    ] }]
+    for (const merged of [mergeProfiles(defaultProfile(), archive), mergeProfiles(archive, archive)]) {
+      expect(merged.weak_points[0]).toMatchObject({ improved: true, improved_at: improvedAt })
+      expect(mergeProfiles(merged, archive).weak_points[0]).toMatchObject({ improved: true, improved_at: improvedAt })
+    }
+  })
+
   test('atomically replaces profile.json with compatible defaults', async () => {
     const root = await directory()
     const repository = new FileCandidateProfileRepository(root)
@@ -109,6 +173,649 @@ describe('spaced repetition', () => {
     expect(first).toMatchObject({ interval_days: 1, repetitions: 1, next_review: '2026-08-20' })
     expect(second).toMatchObject({ interval_days: 3, repetitions: 2, next_review: '2026-08-22' })
     expect(failed).toMatchObject({ interval_days: 1, repetitions: 0 })
+  })
+})
+
+describe('weak-point improvement evidence', () => {
+  const weakness = { point: 'GIL 机制', topic: 'python', source: 'session', improved: false }
+  const praise = { point: 'GIL 解释清楚', topic: '综合' }
+  function extraction(strongPoints: typeof praise[] = [], weakPoints: typeof praise[] = []) {
+    return JSON.stringify({ session_summary: '本次复盘', weak_points: weakPoints, strong_points: strongPoints, behavior_signals: [] })
+  }
+  function resume(sessionId: string) {
+    return reviewedSession({ session_id: sessionId, mode: 'resume', topic: null, questions: [], scores: [] })
+  }
+  function pointHistory(point: CandidateProfile['weak_points'][number]) {
+    return (point.history ?? []) as Array<Record<string, unknown>>
+  }
+
+  test('a fixed-topic extraction and high score update the same point across duplicate domain names', async () => {
+    const point = '并发控制'
+    const other = { point, topic: 'database', improved: true }
+    const current = { point, topic: 'python', improved: false }
+    const { service, repository, sessions, vectors } = await fixture([extraction([], [current])])
+    const initial = defaultProfile()
+    initial.weak_points = [other, current]
+    try {
+      await repository.save('user-a', initial)
+      await service.afterReview({ userId: 'user-a', session: reviewedSession({
+        questions: [{ id: 1, question: '如何处理并发？', focus_area: point }], scores: [{ question_id: 1, score: 9 }],
+      }) })
+      const stored = (await repository.load('user-a')).weak_points
+      expect(stored).toHaveLength(2)
+      expect(stored[0]).toEqual(other)
+      expect(stored[1]).toMatchObject({ improved: false, sr: { last_score: 9 }, history: [
+        expect.objectContaining({ event: 'reviewed', negative_evidence: true }),
+      ] })
+    } finally { sessions.close(); vectors.close() }
+  })
+
+  for (const legacy of [false, true]) {
+    test.each([[9, 4], [4, 9]])(`fixed-topic scores %i and %i retain the lowest score (legacy label: ${legacy})`, async (first, second) => {
+      const extracted = { point: 'GIL 机制', topic: 'Python 解释器' }
+      const topics = { python: { name: extracted.topic, dir: 'python', icon: '' } }
+      const { service, repository, sessions, vectors } = await fixture([extraction([], [extracted])], topics)
+      const initial = defaultProfile()
+      if (legacy) initial.weak_points = [{ ...extracted, times_seen: 3, source: 'session', improved: false }]
+      try {
+        await repository.save('user-a', initial)
+        await service.afterReview({ userId: 'user-a', session: reviewedSession({
+          questions: [1, 2].map(id => ({ id, question: '解释 GIL', focus_area: extracted.point })),
+          scores: [{ question_id: 1, score: first }, { question_id: 2, score: second }],
+        }) })
+        const points = (await repository.load('user-a')).weak_points
+        expect(points).toHaveLength(1)
+        expect(points[0]).toMatchObject({
+          topic: legacy ? extracted.topic : 'python', times_seen: legacy ? 4 : 1, improved: false,
+          sr: { last_score: 4, repetitions: 0 }, history: [expect.objectContaining({ event: 'reviewed', score: 4 })],
+        })
+      } finally { sessions.close(); vectors.close() }
+    })
+  }
+
+  test.each(['postgres', 'PostgreSQL', '关系数据库', '自定义旧标签'])('an extracted label %s cannot claim an unrelated or ambiguous observation', async label => {
+    const topics = {
+      mysql: { name: '关系数据库', dir: 'mysql', icon: '' },
+      postgres: { name: 'PostgreSQL', dir: '关系数据库', icon: '' },
+    }
+    const other = { point: '事务隔离', topic: label, improved: true }
+    const { service, repository, sessions, vectors } = await fixture([extraction([], [other])], topics)
+    const initial = defaultProfile()
+    initial.weak_points = [other]
+    try {
+      await repository.save('user-a', initial)
+      await service.afterReview({ userId: 'user-a', session: reviewedSession({ topic: 'mysql',
+        questions: [{ id: 1, question: other.point }], scores: [{ question_id: 1, score: 4 }],
+      }) })
+      const points = (await repository.load('user-a')).weak_points
+      expect(points).toHaveLength(2)
+      expect(points[0]).toEqual(other)
+      expect(points[1]).toMatchObject({ topic: 'mysql', improved: false, sr: { last_score: 4 } })
+    } finally { sessions.close(); vectors.close() }
+  })
+
+  test.each(['Python 解释器', 'python_materials'])('a score alone updates a point stored under the unique catalogue label %s', async label => {
+    const topics = { python: { name: 'Python 解释器', dir: 'python_materials', icon: '' } }
+    const { service, repository, sessions, vectors } = await fixture([extraction()], topics)
+    const initial = defaultProfile()
+    initial.weak_points = [{ ...weakness, topic: label }]
+    try {
+      await repository.save('user-a', initial)
+      await service.afterReview({ userId: 'user-a', session: reviewedSession({ scores: [{ question_id: 1, score: 9 }] }) })
+      const points = (await repository.load('user-a')).weak_points
+      expect(points).toHaveLength(1)
+      expect(points[0]).toMatchObject({ topic: label, improved: true, sr: { last_score: 9 } })
+    } finally { sessions.close(); vectors.close() }
+  })
+
+  for (const pathway of ['weak', 'strong', 'score', 'dual', 'solo'] as const) {
+    test.each(['PostgreSQL', '综合', '未知领域'])(`cross-domain same-name ${pathway} evidence resolves independently of array order (%s)`, async domain => {
+      const topics = { mysql: { name: 'MySQL', dir: 'mysql', icon: '' }, postgres: { name: 'PostgreSQL', dir: 'pg_materials', icon: '' } }
+      const point = '事务隔离'
+      const hinted = domain === 'PostgreSQL'
+      const fact = { point, topic: domain }
+      const reply = extraction(pathway === 'strong' ? [fact] : [], pathway === 'weak' ? [fact] : [])
+      for (const order of [['mysql', 'postgres'], ['postgres', 'mysql']]) {
+        const { service, repository, sessions, vectors } = await fixture([reply, reply], topics)
+        const profile = defaultProfile()
+        profile.weak_points = order.map(topic => ({ point, topic, improved: pathway === 'weak' }))
+        try {
+          await repository.save('user-a', profile)
+          for (let i = 0; i < (pathway === 'strong' ? 2 : 1); i++) {
+            const session = resume('domain-' + i)
+            if (pathway === 'score' || pathway === 'dual') {
+              session.mode = pathway === 'dual' ? 'recording' : 'jd_prep'
+              session.questions = [{ id: 1, question: point, ...(pathway === 'dual' && { topic: domain }) }]
+              session.scores = [{ question_id: 1, score: 9, ...(pathway === 'score' && { weak_point: fact }) }]
+            } else if (pathway === 'solo') {
+              session.mode = 'recording'
+              session.meta = { recording_mode: 'solo' }
+              session.scores = [{ question_id: 1, score: 9 }]
+              session.overall = { topics_covered: [{ id: 1, topic: point, score: 9, domain }] }
+            }
+            await service.afterReview({ userId: 'user-a', session })
+          }
+          const stored = (await repository.load('user-a')).weak_points
+          expect(stored).toHaveLength(2)
+          expect(stored.filter(p => pointHistory(p).length).map(p => p.topic)).toEqual(hinted ? ['postgres'] : [])
+          if (hinted) expect(stored.find(p => p.topic === 'postgres')!.improved).toBe(pathway !== 'weak')
+        } finally { sessions.close(); vectors.close() }
+      }
+    })
+  }
+
+  test.each(['综合', '面试总结'])('an unrelated observation labelled %s does not block a unique cross-domain strength', async label => {
+    const point = '事务隔离'
+    const praise = extraction([{ point, topic: label }])
+    const { service, repository, sessions, vectors } = await fixture([praise, praise])
+    const initial = defaultProfile()
+    initial.weak_points = [{ point, topic: 'mysql', improved: false }, { point: '网络故障', topic: label, improved: false }]
+    try {
+      await repository.save('user-a', initial)
+      for (const id of ['one', 'two']) await service.afterReview({ userId: 'user-a', session: resume(id) })
+      const stored = (await repository.load('user-a')).weak_points
+      expect(stored[0]?.improved).toBeTrue()
+      expect(stored[1]).toEqual(initial.weak_points[1]!)
+    } finally { sessions.close(); vectors.close() }
+  })
+
+  test('the exact stored topic distinguishes same-name observations without a catalogue', async () => {
+    const point = '事务隔离'
+    const { service, repository, sessions, vectors } = await fixture([extraction([], [{ point, topic: 'postgres' }])])
+    const initial = defaultProfile()
+    initial.weak_points = ['mysql', 'postgres'].map(topic => ({ point, topic, improved: true }))
+    try {
+      await repository.save('user-a', initial)
+      await service.afterReview({ userId: 'user-a', session: resume('postgres') })
+      expect((await repository.load('user-a')).weak_points.map(p => p.improved)).toEqual([true, false])
+    } finally { sessions.close(); vectors.close() }
+  })
+
+  test('a scored question can use a unique name explicitly associated with a domain in the same review', async () => {
+    const fact = { point: '事务隔离的可见性判断', topic: 'postgres' }
+    const { service, repository, sessions, vectors } = await fixture([extraction([], [fact])])
+    const initial = defaultProfile()
+    initial.weak_points = ['mysql', 'postgres'].map(topic => ({ point: '事务隔离', topic }))
+    try {
+      await repository.save('user-a', initial)
+      await service.afterReview({ userId: 'user-a', session: reviewedSession({ mode: 'jd_prep', topic: null,
+        questions: [{ id: 1, question: fact.point }], scores: [{ question_id: 1, score: 4 }], overall: { avg_score: 8 },
+      }) })
+      const [mysql, postgres] = (await repository.load('user-a')).weak_points
+      expect(mysql).toEqual(initial.weak_points[0]!)
+      expect(postgres?.sr?.last_score).toBe(4)
+    } finally { sessions.close(); vectors.close() }
+  })
+
+  test.each(['score', 'weak', 'two jobs', 'in-domain observed'])('a domain hint preserves unambiguous job prediction matches: %s', async scenario => {
+    const point = '事务隔离'
+    const fact = { point, topic: 'postgres' }
+    const topics = { postgres: { name: 'PostgreSQL', dir: 'postgres', icon: '' }, mysql: { name: 'MySQL', dir: 'mysql', icon: '' } }
+    const { service, repository, sessions, vectors } = await fixture([extraction([], scenario === 'weak' ? [fact] : [])], topics)
+    const initial = defaultProfile()
+    initial.weak_points = [{ point, topic: 'mysql', improved: false }, { point, topic: '开发工程师', source: 'predicted', improved: scenario === 'weak' }]
+    if (scenario === 'two jobs') initial.weak_points.push({ point, topic: '数据工程师', source: 'predicted' })
+    if (scenario === 'in-domain observed') initial.weak_points.push({ point, topic: 'postgres', source: 'session' })
+    try {
+      await repository.save('user-a', initial)
+      const session = resume('job-review')
+      if (scenario !== 'weak') {
+        session.mode = 'jd_prep'
+        session.questions = [{ id: 1, question: point, topic: 'postgres' }]
+        session.scores = [{ question_id: 1, score: 9 }]
+      }
+      await service.afterReview({ userId: 'user-a', session })
+      const stored = (await repository.load('user-a')).weak_points
+      expect(stored).toHaveLength(initial.weak_points.length)
+      const changed = stored.filter(p => pointHistory(p).length)
+      if (scenario === 'two jobs') expect(changed).toBeEmpty()
+      else expect(changed.map(p => [p.topic, p.improved])).toEqual([[scenario === 'in-domain observed' ? 'postgres' : '开发工程师', scenario !== 'weak']])
+    } finally { sessions.close(); vectors.close() }
+  })
+
+  function onDay(day: number, session: InterviewSession): InterviewSession {
+    const date = `2020-04-0${day}T12:00:00.000Z`
+    return { ...session, created_at: date, updated_at: date }
+  }
+
+  test.each([
+    ['jd_prep', '2020-04-03T04:00:00.000Z'],
+    ['recording', '2020-04-01T12:00:00.000Z'],
+  ] as const)('%s dates the evidence from the saved session when profile sync runs later', async (mode, expected) => {
+    const { service, repository, sessions, vectors } = await fixture([extraction()])
+    const initial = defaultProfile(); initial.weak_points = [weakness]
+    try {
+      await repository.save('user-a', initial)
+      await service.afterReview({ userId: 'user-a', session: reviewedSession({
+        mode, topic: null, created_at: '2020-04-01 12:00:00', updated_at: '2020-04-06T00:00:00Z',
+        transcript: [{ role: 'user', content: '解释 GIL', time: '2020-04-03T12:00:00+08:00' }],
+        scores: [{ question_id: 1, score: 9 }],
+      }) })
+      const point = (await repository.load('user-a')).weak_points[0]!
+      expect(point.improved_at).toBe(expected)
+      expect(pointHistory(point)).toContainEqual(expect.objectContaining({ event: 'reviewed', date: expected }))
+    } finally { sessions.close(); vectors.close() }
+  })
+
+  for (const { scores, extracted } of [
+    { scores: [4, 9], extracted: false }, { scores: [9, 4], extracted: false },
+    { scores: [4, 9], extracted: true }, { scores: [9, 4], extracted: true },
+    { scores: [9], extracted: true },
+  ]) test(`negative evidence wins once: scores ${scores}, extracted ${extracted}`, async () => {
+    const { service, repository, sessions, vectors } = await fixture([extraction([praise], extracted ? [weakness] : [])])
+    const initial = defaultProfile()
+    initial.weak_points = [{ ...weakness, improved: true }]
+    try {
+      await repository.save('user-a', initial)
+      await service.afterReview({ userId: 'user-a', session: reviewedSession({
+        questions: scores.map((_, id) => ({ id, question: '解释 GIL' })),
+        scores: scores.map((score, id) => ({ question_id: id, score })),
+      }) })
+      const [point] = (await repository.load('user-a')).weak_points
+      expect(point!.improved).toBeFalse()
+      expect(point!.sr?.last_score).toBe(Math.min(...scores))
+      const transitions = pointHistory(point!).map(item => item.event).filter(event => event === 'improved' || event === 'regressed')
+      expect(transitions).toEqual(['regressed'])
+      expect(pointHistory(point!).filter(item => item.event === 'positive_evidence')).toBeEmpty()
+      expect(pointHistory(point!)).toContainEqual(expect.objectContaining({ session_id: 'session-1' }))
+    } finally { sessions.close(); vectors.close() }
+  })
+
+  test('only two distinct unscored sessions improve a knowledge point, regardless of extraction topic', async () => {
+    const drillPraise = { ...praise, topic: 'python' }
+    const { service, repository, sessions, vectors } = await fixture([
+      extraction([drillPraise]), extraction([drillPraise]), extraction([praise, praise]), extraction([praise]),
+    ])
+    const initial = defaultProfile()
+    initial.weak_points = [{ ...weakness, axis: 'performance' }, weakness]
+    try {
+      await repository.save('user-a', initial)
+      await service.afterReview({ userId: 'user-a', session: reviewedSession({ scores: [{ question_id: 1, score: 7 }] }) })
+      // Even an 8 cannot improve GIL when the only scored question concerns another skill.
+      await service.afterReview({ userId: 'user-a', session: reviewedSession({
+        session_id: 'different-skill', questions: [{ id: 1, question: '解释事务' }], scores: [{ question_id: 1, score: 8 }],
+      }) })
+      const first = resume('resume-one')
+      await service.afterReview({ userId: 'user-a', session: first })
+      await service.afterReview({ userId: 'user-a', session: first })
+      const [performance, knowledge] = (await repository.load('user-a')).weak_points
+      expect(knowledge).toMatchObject({ improved: false, sr: { last_score: 7 } })
+      expect(pointHistory(knowledge!).filter(item => item.event === 'positive_evidence')).toEqual([
+        expect.objectContaining({ session_id: first.session_id }),
+      ])
+      expect(pointHistory(performance!)).toBeEmpty()
+
+      // Old solo recordings kept topic scores without their associated text.
+      await service.afterReview({ userId: 'user-a', session: reviewedSession({
+        session_id: 'legacy-solo', mode: 'recording', topic: null, meta: { recording_mode: 'solo' },
+        questions: [], scores: [{ question_id: 1, score: 4 }], overall: { avg_score: 4 },
+      }) })
+      const points = (await repository.load('user-a')).weak_points
+      expect(points.map(point => point.improved)).toEqual([false, true])
+      expect(pointHistory(points[1]!).filter(item => item.event === 'positive_evidence').map(item => item.session_id))
+        .toEqual(['resume-one', 'legacy-solo'])
+    } finally { sessions.close(); vectors.close() }
+  })
+
+  for (const negative of ['low score', 'extracted weakness']) test(`${negative} clears earlier positives even on a pending point after archive merge`, async () => {
+    const { service, repository, sessions, vectors } = await fixture([
+      extraction([praise], negative === 'extracted weakness' ? [weakness] : []),
+      extraction([praise]), extraction([praise]),
+    ])
+    const initial = defaultProfile()
+    initial.weak_points = [weakness]
+    try {
+      await repository.save('user-a', initial)
+      const session = negative === 'low score' ? reviewedSession({ scores: [{ question_id: 1, score: 4 }] }) : resume('negative')
+      await service.afterReview({ userId: 'user-a', session })
+      const older = defaultProfile()
+      older.weak_points = [{ ...weakness, history: [{ date: '2020-01-01T00:00:00Z', event: 'positive_evidence', session_id: 'old-resume' }] }]
+      await repository.save('user-a', mergeProfiles(await repository.load('user-a'), older))
+
+      await service.afterReview({ userId: 'user-a', session: resume('after-negative-1') })
+      expect((await repository.load('user-a')).weak_points[0]?.improved).toBeFalse()
+      await service.afterReview({ userId: 'user-a', session: resume('after-negative-2') })
+      expect((await repository.load('user-a')).weak_points[0]?.improved).toBeTrue()
+    } finally { sessions.close(); vectors.close() }
+  })
+
+  test('restored evidence only counts when a new unscored session supports that same point', async () => {
+    const { service, repository, sessions, vectors } = await fixture([extraction([praise]), extraction(), extraction([praise])])
+    const initial = defaultProfile()
+    initial.weak_points = [{ ...weakness, history: [
+      { date: '2020-03-01T00:00:00Z', event: 'positive_evidence', session_id: 'restored-a' },
+      { date: '2020-03-02T00:00:00Z', event: 'positive_evidence', session_id: 'restored-b' },
+    ] }]
+    try {
+      await repository.save('user-a', initial)
+      // Profiles can retain per-point history after the extraction cache has been trimmed.
+      await service.afterReview({ userId: 'user-a', session: resume('restored-a') })
+      await service.afterReview({ userId: 'user-a', session: resume('unrelated') })
+      const [point] = (await repository.load('user-a')).weak_points
+      expect(point!.improved).toBeFalse()
+      expect(pointHistory(point!).filter(item => item.event === 'positive_evidence')).toHaveLength(2)
+      await service.afterReview({ userId: 'user-a', session: resume('new-evidence') })
+      expect((await repository.load('user-a')).weak_points[0]?.improved).toBeTrue()
+    } finally { sessions.close(); vectors.close() }
+  })
+
+  test('a second archive copy of one negative session cannot reset the count twice', async () => {
+    const { service, repository, sessions, vectors } = await fixture([extraction([praise])])
+    const local = defaultProfile()
+    const archive = defaultProfile()
+    const negative = { event: 'reviewed', session_id: 'low-score', score: 4, negative_evidence: true }
+    local.weak_points = [{ ...weakness, history: [
+      { ...negative, date: '2020-03-01T00:00:00Z' },
+      { event: 'positive_evidence', session_id: 'resume-one', date: '2020-03-02T00:00:00Z' },
+    ] }]
+    archive.weak_points = [{ ...weakness, history: [{ ...negative, date: '2020-03-03T00:00:00Z' }] }]
+    try {
+      await repository.save('user-a', mergeProfiles(local, archive))
+      await service.afterReview({ userId: 'user-a', session: resume('resume-two') })
+      expect((await repository.load('user-a')).weak_points[0]?.improved).toBeTrue()
+    } finally { sessions.close(); vectors.close() }
+  })
+
+  for (const legacy of [{ event: 'regressed' }, { event: 'reviewed', score: 4 }]) test(`legacy ${legacy.event} and conflicting imported evidence reset positives`, async () => {
+    const { service, repository, sessions, vectors } = await fixture([extraction([praise]), extraction([praise])])
+    const initial = defaultProfile()
+    initial.weak_points = [{ ...weakness, history: [
+      { event: 'reviewed', session_id: 'conflict', date: '2020-03-01T00:00:00Z', negative_evidence: true },
+      { event: 'positive_evidence', session_id: 'old-positive', date: '2020-03-02T00:00:00Z' },
+      { ...legacy, date: '2020-03-03T00:00:00Z' },
+      { event: 'positive_evidence', session_id: 'conflict', date: '2020-03-04T00:00:00Z' },
+    ] }]
+    try {
+      await repository.save('user-a', initial)
+      await service.afterReview({ userId: 'user-a', session: resume('first-new-positive') })
+      expect((await repository.load('user-a')).weak_points[0]?.improved).toBeFalse()
+      await service.afterReview({ userId: 'user-a', session: resume('second-new-positive') })
+      expect((await repository.load('user-a')).weak_points[0]?.improved).toBeTrue()
+    } finally { sessions.close(); vectors.close() }
+  })
+
+  test('delayed praise from before a reset does not advance the new streak', async () => {
+    const { service, repository, sessions, vectors } = await fixture([
+      extraction([], [weakness]), extraction([praise]), extraction([praise]), extraction([praise]),
+    ])
+    const initial = defaultProfile(); initial.weak_points = [weakness]
+    try {
+      await repository.save('user-a', initial)
+      for (const day of [2, 3, 1]) {
+        await service.afterReview({ userId: 'user-a', session: onDay(day, resume(`day-${day}`)) })
+      }
+      expect((await repository.load('user-a')).weak_points[0]?.improved).toBeFalse()
+      await service.afterReview({ userId: 'user-a', session: onDay(4, resume('day-4')) })
+      expect((await repository.load('user-a')).weak_points[0]?.improved).toBeTrue()
+    } finally { sessions.close(); vectors.close() }
+  })
+
+  test('a delayed negative review preserves a later scored improvement', async () => {
+    const { service, repository, sessions, vectors } = await fixture([extraction(), extraction([], [weakness])])
+    const initial = defaultProfile(); initial.weak_points = [weakness]
+    try {
+      await repository.save('user-a', initial)
+      const high = reviewedSession({ session_id: 'scored', scores: [{ question_id: 1, score: 9 }] })
+      await service.afterReview({ userId: 'user-a', session: onDay(3, high) })
+      await service.afterReview({ userId: 'user-a', session: onDay(2, resume('delayed-negative')) })
+      const point = (await repository.load('user-a')).weak_points[0]!
+      expect(point.improved).toBeTrue()
+      expect(pointHistory(point)).toContainEqual(expect.objectContaining({ session_id: 'delayed-negative', event: 'reviewed' }))
+    } finally { sessions.close(); vectors.close() }
+  })
+
+  for (const scored of [false, true]) test(`intervening archive reset reconciles an improvement (scored=${scored})`, async () => {
+    const deviceA = await fixture([extraction([praise]), scored ? extraction() : extraction([praise])])
+    const deviceB = await fixture([extraction([], [weakness])])
+    const initial = defaultProfile(); initial.weak_points = [weakness]
+    try {
+      await deviceA.repository.save('user-a', initial)
+      await deviceB.repository.save('user-a', initial)
+      await deviceA.service.afterReview({ userId: 'user-a', session: onDay(1, resume('first-positive')) })
+      await deviceB.service.afterReview({ userId: 'user-a', session: onDay(2, resume('negative')) })
+      const last = scored
+        ? reviewedSession({ session_id: 'high', scores: [{ question_id: 1, score: 9 }] })
+        : resume('second-positive')
+      await deviceA.service.afterReview({ userId: 'user-a', session: onDay(3, last) })
+      const local = await deviceA.repository.load('user-a')
+      const archive = await deviceB.repository.load('user-a')
+      expect(local.weak_points[0]?.improved).toBeTrue()
+      for (const restored of [mergeProfiles(local, archive), mergeProfiles(archive, local)]) {
+        expect(restored.weak_points[0]?.improved).toBe(scored)
+      }
+    } finally {
+      for (const device of [deviceA, deviceB]) { device.sessions.close(); device.vectors.close() }
+    }
+  })
+
+  test('simultaneous imported praise and a reset leave the same streak in either merge order', async () => {
+    const { service, repository, sessions, vectors } = await fixture([extraction([praise]), extraction([praise])])
+    const date = '2020-04-01T12:00:00.000Z'
+    const positive = defaultProfile(); const negative = defaultProfile()
+    positive.weak_points = [{ ...weakness, history: [{ date, event: 'positive_evidence', session_id: 'praised' }] }]
+    negative.weak_points = [{ ...weakness, history: [{ date, event: 'reviewed', session_id: 'failed', score: 4 }] }]
+    try {
+      for (const merged of [mergeProfiles(positive, negative), mergeProfiles(negative, positive)]) {
+        await repository.save('user-a', merged)
+        await service.afterReview({ userId: 'user-a', session: onDay(2, resume('after-reset')) })
+        expect((await repository.load('user-a')).weak_points[0]?.improved).toBeFalse()
+      }
+    } finally { sessions.close(); vectors.close() }
+  })
+
+  for (const score of [5, 7, 7.5]) test(`an archived solo score of ${score} suppresses praise from the same session only`, async () => {
+    const scoredDevice = await fixture([extraction([praise])])
+    const unscoredDevice = await fixture([extraction([praise]), extraction([praise])])
+    const probe = await fixture(Array(6).fill(extraction([praise])))
+    const initial = defaultProfile()
+    initial.weak_points = [weakness]
+    const solo = onDay(2, reviewedSession({
+      session_id: 'solo', mode: 'recording', topic: null, meta: { recording_mode: 'solo' },
+      questions: [], scores: [{ question_id: 1, score }], overall: { avg_score: score },
+    }))
+    try {
+      await scoredDevice.repository.save('user-a', initial)
+      await unscoredDevice.repository.save('user-a', initial)
+      await scoredDevice.service.afterReview({ userId: 'user-a', session: {
+        ...solo, overall: { ...solo.overall, topics_covered: [{ id: 1, topic: weakness.point, score }] },
+      } })
+      await unscoredDevice.service.afterReview({ userId: 'user-a', session: solo })
+      const scored = await scoredDevice.repository.load('user-a')
+      const unscored = await unscoredDevice.repository.load('user-a')
+      const later = onDay(3, resume('later-praise'))
+      for (const merged of [mergeProfiles(scored, unscored), mergeProfiles(unscored, scored)]) {
+        await probe.repository.save('user-a', merged)
+        await probe.service.afterReview({ userId: 'user-a', session: later })
+        await probe.service.afterReview({ userId: 'user-a', session: later })
+        expect((await probe.repository.load('user-a')).weak_points[0]!.improved).toBeFalse()
+      }
+
+      // The old-format device legitimately counted the solo before it learned of the score.
+      const earlier = onDay(1, resume('earlier-praise'))
+      await unscoredDevice.service.afterReview({ userId: 'user-a', session: earlier })
+      const improved = await unscoredDevice.repository.load('user-a')
+      expect(improved.weak_points[0]!.improved).toBeTrue()
+      for (const merged of [mergeProfiles(scored, improved), mergeProfiles(improved, scored)]) {
+        expect(merged.weak_points[0]!.improved).toBeFalse()
+        expect(mergeProfiles(merged, improved).weak_points[0]!.improved).toBeFalse()
+        await probe.repository.save('user-a', merged)
+        await probe.service.afterReview({ userId: 'user-a', session: later })
+        expect((await probe.repository.load('user-a')).weak_points[0]!.improved_at).toBe(later.created_at)
+      }
+
+      // Previous versions could export that conflict with the improvement still set.
+      const stale = structuredClone(improved)
+      pointHistory(stale.weak_points[0]!).push(...pointHistory(scored.weak_points[0]!),
+        { date: '2020-03-30', event: 'reviewed', session_id: 'old-failure', score: 4 })
+      for (const imported of [mergeProfiles(defaultProfile(), stale), mergeProfiles(stale, defaultProfile())]) {
+        expect(imported.weak_points[0]!.improved).toBeFalse()
+      }
+      const laterFailure = structuredClone(stale)
+      pointHistory(laterFailure.weak_points[0]!).push({ date: '2020-04-04', event: 'reviewed', session_id: 'later-failure', score: 4 })
+      expect(mergeProfiles(defaultProfile(), laterFailure).weak_points[0]!.improved).toBeFalse()
+      await probe.repository.save('user-a', stale)
+      await probe.service.afterReview({ userId: 'user-a', session: onDay(3, reviewedSession({
+        session_id: 'another-score', scores: [{ question_id: 1, score: 6 }],
+      })) })
+      const corrected = (await probe.repository.load('user-a')).weak_points[0]!
+      expect(corrected.improved).toBeFalse()
+      expect(pointHistory(corrected).filter(entry => entry.event === 'regressed')).toBeEmpty()
+      await probe.service.afterReview({ userId: 'user-a', session: later })
+      expect((await probe.repository.load('user-a')).weak_points[0]!.improved).toBeTrue()
+    } finally {
+      for (const device of [scoredDevice, unscoredDevice, probe]) { device.sessions.close(); device.vectors.close() }
+    }
+  })
+
+  test.each([
+    'score on another point', 'legacy score on another point', 'pre-SM2 score on another point',
+    'score with no matching point', 'unlinked fallback review',
+  ])('archive praise from a differently linked recording: %s', async scenario => {
+    const transaction = { point: '事务边界', topic: 'database', improved: false }
+    const linked = scenario !== 'unlinked fallback review'
+    const reply = extraction([transaction], linked ? [] : [weakness])
+    const complete = await fixture([reply])
+    const old = await fixture([extraction([transaction]), extraction([transaction])])
+    const restored = await fixture(Array(4).fill(extraction([transaction])))
+    const initial = defaultProfile()
+    initial.weak_points = scenario === 'score with no matching point' ? [transaction] : [transaction, weakness]
+    const recording = onDay(1, reviewedSession({ session_id: 'shared-solo', mode: 'recording', topic: null,
+      meta: { recording_mode: 'solo' }, questions: [], scores: [{ question_id: 1, score: 7 }], overall: { avg_score: 7 },
+    }))
+    const later = onDay(2, resume('independent-praise'))
+    try {
+      await complete.repository.save('user-a', initial)
+      await old.repository.save('user-a', initial)
+      await complete.service.afterReview({ userId: 'user-a', session: linked
+        ? { ...recording, overall: { ...recording.overall, topics_covered: [{ id: 1, topic: weakness.point, score: 7 }] } }
+        : recording })
+      await old.service.afterReview({ userId: 'user-a', session: recording })
+      const fullCopy = await complete.repository.load('user-a')
+      if (scenario === 'legacy score on another point' || scenario === 'pre-SM2 score on another point') delete fullCopy._linked_score_sessions
+      if (scenario === 'pre-SM2 score on another point') {
+        for (const event of pointHistory(fullCopy.weak_points[1]!)) delete event.sm2
+      }
+      const oldCopy = await old.repository.load('user-a')
+      expect(pointHistory(oldCopy.weak_points[0]!)).toContainEqual(expect.objectContaining({ event: 'positive_evidence', session_id: 'shared-solo' }))
+      const reviews = fullCopy.weak_points.flatMap(pointHistory).filter(entry => entry.event === 'reviewed')
+      expect(reviews.map(entry => entry.score)).toEqual(scenario === 'score with no matching point' ? [] : [7])
+
+      for (const merged of [mergeProfiles(fullCopy, oldCopy), mergeProfiles(oldCopy, fullCopy)]) {
+        await restored.repository.save('user-a', mergeProfiles(merged, oldCopy))
+        await restored.service.afterReview({ userId: 'user-a', session: later })
+        expect((await restored.repository.load('user-a')).weak_points[0]?.improved).toBe(!linked)
+        if (linked) {
+          await restored.service.afterReview({ userId: 'user-a', session: onDay(3, resume('second-independent-praise')) })
+          expect((await restored.repository.load('user-a')).weak_points[0]?.improved).toBeTrue()
+        }
+      }
+      await old.service.afterReview({ userId: 'user-a', session: later })
+      const alreadyImproved = await old.repository.load('user-a')
+      expect(alreadyImproved.weak_points[0]?.improved).toBeTrue()
+      for (const merged of [mergeProfiles(fullCopy, alreadyImproved), mergeProfiles(alreadyImproved, fullCopy)]) {
+        expect(merged.weak_points[0]?.improved).toBe(!linked)
+        expect(mergeProfiles(merged, alreadyImproved).weak_points[0]?.improved).toBe(!linked)
+      }
+    } finally {
+      for (const device of [complete, old, restored]) { device.sessions.close(); device.vectors.close() }
+    }
+  })
+
+  test('merging separate positive sessions waits for fresh praise and preserves a legacy improvement', async () => {
+    const { service, repository, sessions, vectors } = await fixture([extraction(), extraction([praise])])
+    const local = defaultProfile(); const archive = defaultProfile()
+    const legacy = { point: '事务边界', topic: 'database', improved: true, improved_at: '2019-01-01T00:00:00Z' }
+    local.weak_points = [legacy, { ...weakness, history: [{ date: '2020-04-01', event: 'positive_evidence', session_id: 'first' }] }]
+    archive.weak_points = [{ ...legacy, improved: false, improved_at: undefined }, { ...weakness, history: [{ date: '2020-04-02', event: 'positive_evidence', session_id: 'second' }] }]
+    try {
+      for (const merged of [mergeProfiles(local, archive), mergeProfiles(archive, local)]) {
+        expect(merged.weak_points.map(point => point.improved)).toEqual([true, false])
+      }
+      await repository.save('user-a', mergeProfiles(local, archive))
+      await service.afterReview({ userId: 'user-a', session: onDay(3, resume('unrelated')) })
+      expect((await repository.load('user-a')).weak_points.map(point => point.improved)).toEqual([true, false])
+      const fresh = onDay(4, resume('fresh-praise'))
+      await service.afterReview({ userId: 'user-a', session: fresh })
+      const points = (await repository.load('user-a')).weak_points
+      expect(points.map(point => point.improved)).toEqual([true, true])
+      expect(points[1]!.improved_at).toBe(fresh.created_at)
+      expect(pointHistory(points[1]!).filter(entry => entry.event === 'improved')).toEqual([
+        expect.objectContaining({ session_id: fresh.session_id, date: fresh.created_at }),
+      ])
+    } finally { sessions.close(); vectors.close() }
+  })
+
+  test('three archives reconcile a duplicated positive session and an intervening reset in any import order', () => {
+    const first = defaultProfile(); const copy = defaultProfile(); const reset = defaultProfile()
+    const secondSession = { event: 'positive_evidence', session_id: 'second' }
+    first.weak_points = [{ ...weakness, improved: true, improved_at: '2020-04-05', history: [
+      { date: '2020-04-01', event: 'positive_evidence', session_id: 'first' },
+      { ...secondSession, date: '2020-04-05' },
+      { date: '2020-04-05', event: 'improved', session_id: 'second' },
+    ] }]
+    copy.weak_points = [{ ...weakness, history: [{ ...secondSession, date: '2020-04-04' }] }]
+    reset.weak_points = [{ ...weakness, last_seen: '2020-04-03', history: [
+      { date: '2020-04-03', event: 'reviewed', session_id: 'negative', score: 4, negative_evidence: true },
+    ] }]
+    const orders = [
+      [first, copy, reset], [first, reset, copy], [copy, first, reset],
+      [copy, reset, first], [reset, first, copy], [reset, copy, first],
+    ]
+    for (const order of orders) {
+      const merged = order.reduce(mergeProfiles)
+      expect(merged.weak_points[0]!.improved).toBeFalse()
+      expect(order.reduce(mergeProfiles, merged).weak_points[0]!.improved).toBeFalse()
+    }
+  })
+
+  test('a dated legacy improvement survives an older failure synchronized later', () => {
+    const legacy = defaultProfile(); const delayed = defaultProfile()
+    const improvedAt = '2020-04-03T12:00:00.000Z'
+    legacy.weak_points = [{ ...weakness, improved: true, improved_at: improvedAt }]
+    delayed.weak_points = [{ ...weakness, last_seen: '2020-04-04T12:00:00.000Z', history: [
+      { date: '2020-04-02T12:00:00.000Z', event: 'reviewed', session_id: 'older-failure', score: 4 },
+    ] }]
+    for (const merged of [mergeProfiles(legacy, delayed), mergeProfiles(delayed, legacy)]) {
+      expect(merged.weak_points[0]).toMatchObject({ improved: true, improved_at: improvedAt })
+      expect(mergeProfiles(merged, delayed).weak_points[0]).toMatchObject({ improved: true, improved_at: improvedAt })
+    }
+  })
+
+  test.each([
+    ['2020-03-31T12:00:00.000Z', true],
+    ['2020-04-02T12:00:00.000Z', false],
+  ] as const)('a delayed failure on %s reconciles an improvement from two praise events', async (failedAt, improved) => {
+    const { service, repository, sessions, vectors } = await fixture([extraction([praise]), extraction([praise]), extraction([], [weakness])])
+    const initial = defaultProfile(); initial.weak_points = [weakness]
+    try {
+      await repository.save('user-a', initial)
+      for (const day of [1, 3]) {
+        await service.afterReview({ userId: 'user-a', session: onDay(day, resume(`praise-${day}`)) })
+      }
+      expect((await repository.load('user-a')).weak_points[0]!.improved).toBeTrue()
+      await service.afterReview({ userId: 'user-a', session: { ...resume('late-failure'), created_at: failedAt } })
+      const point = (await repository.load('user-a')).weak_points[0]!
+      expect(point.improved).toBe(improved)
+      expect(pointHistory(point)).toContainEqual(expect.objectContaining({ date: failedAt, event: 'reviewed', negative_evidence: true }))
+    } finally { sessions.close(); vectors.close() }
+  })
+
+  test('solo recordings match topic IDs for individual improvement and SM-2 scores', async () => {
+    const transaction = { point: '事务边界', topic: 'database' }
+    const { service, repository, sessions, vectors } = await fixture([extraction([], [transaction])])
+    const initial = defaultProfile()
+    initial.weak_points = [weakness, { ...transaction, improved: true }]
+    try {
+      await repository.save('user-a', initial)
+      await service.afterReview({ userId: 'user-a', session: reviewedSession({
+        mode: 'recording', topic: null, questions: [], meta: { recording_mode: 'solo' },
+        scores: [{ question_id: 'tx', score: 3 }, { question_id: 21, score: 8 }],
+        overall: { avg_score: 5.5, topics_covered: [{ id: 21, topic: weakness.point, score: 8 }, { id: 'tx', topic: transaction.point, score: 3 }] },
+      }) })
+      const [gil, tx] = (await repository.load('user-a')).weak_points
+      expect(gil).toMatchObject({ improved: true, sr: { last_score: 8, repetitions: 1 } })
+      expect(tx).toMatchObject({ improved: false, sr: { last_score: 3, repetitions: 0 } })
+    } finally { sessions.close(); vectors.close() }
   })
 })
 
@@ -297,7 +1004,7 @@ describe('long-term profile loop', () => {
     ]
     await repository.save('user-a', initial)
     try {
-      await service.afterReview({ userId: 'user-a', session: reviewedSession({ scores: [] }) })
+      await service.afterReview({ userId: 'user-a', session: reviewedSession({ scores: [], topic: '数据库' }) })
       const before = await repository.load('user-a')
       expect(before.weak_points[0]).toMatchObject({ archived: true, history: [
         expect.objectContaining({ event: 'unarchived' }), expect.objectContaining({ event: 'reviewed' }),
@@ -481,4 +1188,265 @@ test('Copilot reviews validate predicted weaknesses, update SM-2 and count once 
     expect(stored.weak_points[0]).toMatchObject({ improved: false, sr: { last_score: 3, repetitions: 0 } })
     expect(stored.topic_mastery).toEqual({})
   } finally { sessions.close(); vectors.close() }
+})
+
+describe('SM-2 review chronology', () => {
+  const reply = JSON.stringify({ session_summary: '复盘', weak_points: [], strong_points: [], behavior_signals: [] })
+  function mixedVersionProfiles(oldHasId: boolean, oldId = 's') {
+    const date = '2026-12-05T08:00:00.000Z'
+    const extractedAt = '2026-12-05T09:23:09.154Z'
+    const evidence = '解释 GIL (9/10)'
+    const one = sm2Update({}, 9, new Date(date))
+    const old = defaultProfile()
+    old.session_extractions = { [oldId]: JSON.parse(reply) }
+    old.stats.total_sessions = 1
+    old.stats.score_history = [{ date: '2026-12-05', mode: 'topic_drill', topic: 'python', avg_score: 9, session_id: oldId }]
+    old.weak_points = [{ point: 'GIL', topic: 'python', sr: one, improved: true, improved_at: extractedAt, history: [
+      { date: extractedAt, event: 'reviewed', evidence, score: 9, ...(oldHasId ? { session_id: oldId } : {}) },
+      { date: extractedAt, event: 'improved', evidence, ...(oldHasId ? { session_id: oldId } : {}) },
+    ] }]
+    const modern = defaultProfile()
+    modern.stats.total_sessions = 1
+    modern.stats.score_history = [{ date: '2026-12-05', mode: 'topic_drill', topic: 'python', avg_score: 9, session_id: 's' }]
+    modern.session_extractions = { s: JSON.parse(reply) }
+    modern.weak_points = [{ point: 'GIL', topic: 'python', improved: true, improved_at: date, sr: one, sr_baseline: {}, history: [
+      { date, event: 'reviewed', session_id: 's', score: 9, evidence, sm2: true },
+      { date, event: 'improved', session_id: 's', evidence },
+    ] }]
+    return { old, modern, date, one }
+  }
+  for (const oldHasId of [false, true]) {
+    for (const same of [false, true]) test(`legacy baseline overlap: old ID=${oldHasId}, same session=${same}`, () => {
+      const { old, modern, date, one } = mixedVersionProfiles(oldHasId, same ? 's' : 'different-session')
+      const expected = same ? one : sm2Update(one, 9, new Date(date))
+      for (const merged of [mergeProfiles(old, modern), mergeProfiles(modern, old)]) {
+        const repeated = mergeProfiles(mergeProfiles(merged, old), modern)
+        for (const point of [merged.weak_points[0]!, repeated.weak_points[0]!]) {
+          expect(point.sr).toEqual(expected)
+          expect((point.history as Record<string, unknown>[]).filter(entry => entry.event === 'reviewed')).toHaveLength(same ? 1 : 2)
+        }
+      }
+    })
+  }
+  test('reimports repair an already double-counted mixed-version backup', () => {
+    const { old, modern, date, one } = mixedVersionProfiles(false)
+    const broken = structuredClone(modern)
+    const point = broken.weak_points[0]!
+    point.sr_baseline = one
+    point.sr = sm2Update(one, 9, new Date(date))
+    point.history = [...(old.weak_points[0]!.history as Record<string, unknown>[]), ...(point.history as Record<string, unknown>[])]
+    for (const other of [old, modern]) {
+      expect(mergeProfiles(broken, other).weak_points[0]?.sr).toEqual(one)
+      expect(mergeProfiles(other, broken).weak_points[0]?.sr).toEqual(one)
+    }
+  })
+  test('same-ID conflicting scores replay the lowest failing score when the old schedule can be rebuilt', () => {
+    const { old, modern, date } = mixedVersionProfiles(true)
+    const point = modern.weak_points[0]!
+    point.sr = sm2Update({}, 4, new Date(date))
+    point.history = [{ date, event: 'reviewed', session_id: 's', score: 4, sm2: true, negative_evidence: true }]
+    for (const merged of [mergeProfiles(old, modern), mergeProfiles(modern, old)]) {
+      expect(merged.weak_points[0]?.sr).toEqual(point.sr)
+      expect(merged.weak_points[0]?.improved).toBeFalse()
+    }
+  })
+  test('an incomplete old schedule keeps its baseline and a known overlap is counted once', () => {
+    const { old, modern, date } = mixedVersionProfiles(true)
+    const saved = sm2Update({ repetitions: 2, ease_factor: 2.3, interval_days: 3 }, 9, new Date(date))
+    old.weak_points[0]!.sr = saved
+    for (const merged of [mergeProfiles(old, modern), mergeProfiles(modern, old)]) {
+      expect(merged.weak_points[0]?.sr).toEqual(saved)
+      expect(mergeProfiles(merged, modern).weak_points[0]?.sr).toEqual(saved)
+    }
+  })
+  test('an opaque anonymous baseline still admits independent confirmation from the scored review', () => {
+    const { old, modern, date } = mixedVersionProfiles(false)
+    const legacy = old.weak_points[0]!
+    const saved = sm2Update({ repetitions: 2, ease_factor: 2.3, interval_days: 3 }, 9, new Date(date))
+    legacy.sr = saved
+    legacy.improved = false
+    delete legacy.improved_at
+    legacy.history = (legacy.history as Record<string, unknown>[]).filter(entry => entry.event === 'reviewed')
+    // The modern copy was already improved, so this review has no transition of its own.
+    const current = modern.weak_points[0]!
+    current.history = (current.history as Record<string, unknown>[]).filter(entry => entry.event === 'reviewed')
+    delete current.improved_at
+    for (const merged of [mergeProfiles(old, modern), mergeProfiles(modern, old)]) {
+      expect(merged.weak_points[0]?.sr).toEqual(saved)
+      expect(merged.weak_points[0]?.improved).toBeTrue()
+      expect(mergeProfiles(merged, modern).weak_points[0]?.sr).toEqual(saved)
+    }
+  })
+  test('a conflicting low score regresses the point without replaying an opaque baseline twice', () => {
+    const { old, modern, date } = mixedVersionProfiles(true)
+    const saved = sm2Update({ repetitions: 2, ease_factor: 2.3, interval_days: 3 }, 9, new Date(date))
+    old.weak_points[0]!.sr = saved
+    const current = modern.weak_points[0]!
+    current.sr = sm2Update({}, 4, new Date(date))
+    current.history = [{ date, event: 'reviewed', session_id: 's', score: 4, sm2: true, negative_evidence: true }]
+    for (const merged of [mergeProfiles(old, modern), mergeProfiles(modern, old)]) {
+      const repeated = mergeProfiles(mergeProfiles(merged, old), modern)
+      for (const point of [merged.weak_points[0]!, repeated.weak_points[0]!]) {
+        expect(point.sr).toEqual(saved)
+        expect(point.improved).toBeFalse()
+      }
+    }
+  })
+  test('anonymous reviews with ambiguous same-day sessions are not guessed from matching scores', () => {
+    const { old, modern, one, date } = mixedVersionProfiles(false)
+    old.stats.total_sessions = 2
+    old.stats.score_history.push({ ...old.stats.score_history[0], session_id: 'also-reviewed' })
+    expect(mergeProfiles(old, modern).weak_points[0]?.sr).toEqual(sm2Update(one, 9, new Date(date)))
+  })
+  for (const [id, score, improved] of [['other', 7, false], ['s', 7, false], ['s', 9, true]] as const) {
+    test(`legacy anonymous fallback 9 preserves the known score ${score} for ${id}`, () => {
+      const { old, modern, one } = mixedVersionProfiles(false)
+      const legacy = old.weak_points[0]!
+      legacy.improved = false
+      delete legacy.improved_at
+      legacy.history = (legacy.history as Record<string, unknown>[]).filter(entry => entry.event === 'reviewed')
+      const date = '2026-12-06T08:00:00.000Z'
+      const current = modern.weak_points[0]!
+      current.sr = sm2Update({}, score, new Date(date))
+      current.improved = improved
+      current.history = [{ date, event: 'reviewed', session_id: id, score, sm2: true }]
+      delete current.improved_at
+      modern.stats.score_history = [{ date: '2026-12-06', avg_score: score, session_id: id }]
+      modern.session_extractions = { [id]: JSON.parse(reply) }
+      for (const merged of [mergeProfiles(old, modern), mergeProfiles(modern, old)]) {
+        const point = merged.weak_points[0]!
+        expect(point.improved).toBe(improved)
+        expect(point.sr?.last_score).toBe(score)
+        expect(point.sr?.repetitions).toBe(id === 's' ? 1 : Number(one.repetitions) + 1)
+      }
+    })
+  }
+  async function schedule(scores: number[], days: number[], order: number[], baseline: Record<string, unknown>) {
+    const { service, repository, sessions, vectors } = await fixture(order.map(() => reply))
+    const profile = defaultProfile()
+    profile.weak_points = [{ point: 'GIL', topic: 'python', sr: baseline }]
+    try {
+      await repository.save('user-a', profile)
+      for (const index of order) {
+        const date = `2020-04-0${days[index]}T12:00:00Z`
+        await service.afterReview({ userId: 'user-a', session: reviewedSession({
+          session_id: `review-${index}`, created_at: date, updated_at: date, scores: [{ question_id: 1, score: scores[index]! }],
+        }) })
+      }
+      return (await repository.load('user-a')).weak_points[0]?.sr
+    } finally { sessions.close(); vectors.close() }
+  }
+  test('late scores reproduce the chronological schedule from a legacy SM-2 baseline', async () => {
+    const baseline = { repetitions: 4, interval_days: 16, ease_factor: 1.8, last_score: 7, next_review: '2020-03-30' }
+    const scores = [9, 4, 9]
+    const expected = scores.reduce((state: Record<string, unknown>, score, index) =>
+      sm2Update(state, score, new Date(`2020-04-0${index + 1}T12:00:00Z`)), baseline)
+    expect(await schedule(scores, [1, 2, 3], [0, 1, 2], baseline)).toEqual(expected)
+    expect(await schedule(scores, [1, 2, 3], [0, 2, 1], baseline)).toEqual(expected)
+  })
+  test('equal-time low scores settle the schedule identically in both delivery orders', async () => {
+    const scores = [9, 4]
+    const at = new Date('2020-04-01T12:00:00Z')
+    const expected = sm2Update(sm2Update({}, 9, at), 4, at)
+    expect(await schedule(scores, [1, 1], [0, 1], {})).toEqual(expected)
+    expect(await schedule(scores, [1, 1], [1, 0], {})).toEqual(expected)
+  })
+  test('merging device scores and then backfilling a session replays each review once', async () => {
+    const a = await fixture([reply, reply, reply])
+    const b = await fixture([reply, reply])
+    const baseline = { repetitions: 2, ease_factor: 2.1, interval_days: 3, next_review: '2020-03-30' }
+    const initial = defaultProfile(); initial.weak_points = [{ point: 'GIL', topic: 'python', sr: baseline }]
+    function session(day: number, score: number) {
+      const date = `2020-04-0${day}T12:00:00Z`
+      return reviewedSession({ session_id: `day-${day}`, created_at: date, updated_at: date, scores: [{ question_id: 1, score }] })
+    }
+    function expected(scores: [number, number][]) {
+      return scores.reduce((state: Record<string, unknown>, [day, score]) =>
+        sm2Update(state, score, new Date(session(day, score).created_at)), baseline)
+    }
+    try {
+      for (const device of [a, b]) await device.repository.save('user-a', initial)
+      await a.service.afterReview({ userId: 'user-a', session: session(4, 8) })
+      await a.service.afterReview({ userId: 'user-a', session: session(1, 9) })
+      await b.service.afterReview({ userId: 'user-a', session: session(2, 7) })
+      await b.service.afterReview({ userId: 'user-a', session: session(4, 4) })
+      const local = await a.repository.load('user-a')
+      const archive = await b.repository.load('user-a')
+      for (const merged of [mergeProfiles(local, archive), mergeProfiles(archive, local)]) {
+        const repeated = mergeProfiles(mergeProfiles(merged, local), archive)
+        for (const point of [merged.weak_points[0]!, repeated.weak_points[0]!]) {
+          expect(point.sr).toEqual(expected([[1, 9], [2, 7], [4, 4]]))
+          const reviews = (point.history as Record<string, unknown>[]).filter(event => event.event === 'reviewed')
+          expect(reviews.map(event => event.session_id).sort()).toEqual(['day-1', 'day-2', 'day-4'])
+        }
+      }
+      await a.repository.save('user-a', mergeProfiles(local, archive))
+      await a.service.afterReview({ userId: 'user-a', session: session(3, 9) })
+      expect((await a.repository.load('user-a')).weak_points[0]?.sr).toEqual(expected([[1, 9], [2, 7], [3, 9], [4, 4]]))
+    } finally {
+      for (const device of [a, b]) { device.sessions.close(); device.vectors.close() }
+    }
+  })
+})
+
+describe('anonymous legacy improvement transitions', () => {
+  const sessionDate = '2026-12-05T08:00:00.000Z'
+  const writtenAt = '2026-12-05T11:47:10.279Z'
+  const schedule = sm2Update({}, 4, new Date(sessionDate))
+  function profiles(independent = false) {
+    const old = defaultProfile()
+    const improvedAt = independent ? '2026-12-06T11:47:10.279Z' : writtenAt
+    old.stats.score_history = [{ session_id: 'S', date: '2026-12-05' }]
+    if (independent) old.stats.score_history.push({ session_id: 'another-session', date: '2026-12-06' })
+    old.stats.total_sessions = old.stats.score_history.length
+    // The old writer recorded the first score (4) and then improved on the second (9).
+    old.weak_points = [{ point: 'GIL', topic: 'python', sr: schedule, improved: true, improved_at: improvedAt, history: [
+      { date: writtenAt, event: 'reviewed', score: 4, evidence: 'GIL (4/10)' },
+      { date: improvedAt, event: 'improved', evidence: 'GIL (9/10)' },
+    ] }]
+    const modern = defaultProfile()
+    modern.weak_points = [{ point: 'GIL', topic: 'python', sr: schedule, sr_baseline: {}, improved: false, history: [
+      { date: sessionDate, event: 'reviewed', session_id: 'S', score: 4, evidence: 'GIL (4/10)', negative_evidence: true, sm2: true },
+    ] }]
+    modern.stats.total_sessions = 1
+    modern.stats.score_history = [{ session_id: 'S', date: '2026-12-05' }]
+    return { old, modern }
+  }
+  for (const independent of [false, true]) test(`a legacy improvement survives a mixed-score merge only when independent=${independent}`, () => {
+    const { old, modern } = profiles(independent)
+    for (const merged of [mergeProfiles(old, modern), mergeProfiles(modern, old)]) {
+      for (const restored of [merged, mergeProfiles(mergeProfiles(merged, old), modern)]) {
+        expect(restored.weak_points[0]).toMatchObject({ improved: independent, sr: schedule })
+      }
+    }
+  })
+  test('an unrelated import preserves the original session ownership for a later scored copy', () => {
+    const { old, modern } = profiles()
+    const unrelated = defaultProfile()
+    unrelated.stats.total_sessions = 1
+    unrelated.stats.score_history = [{ session_id: 'B', date: '2026-12-05' }]
+    for (const interim of [mergeProfiles(old, unrelated), mergeProfiles(unrelated, old)]) {
+      expect(interim.weak_points[0]?.sr).toEqual(schedule)
+      for (const merged of [mergeProfiles(interim, modern), mergeProfiles(modern, interim)]) {
+        expect(merged.weak_points[0]).toMatchObject({ improved: false, sr: schedule })
+        const history = merged.weak_points[0]?.history as Record<string, unknown>[]
+        expect(history.filter(e => e.event === 'reviewed').map(e => e.session_id)).toEqual(['S'])
+      }
+    }
+  })
+  test('an original archive can identify an exact anonymous transition from a past mixed-version merge', () => {
+    const { old, modern } = profiles()
+    const broken = structuredClone(modern)
+    const point = broken.weak_points[0]!
+    point.improved = true; point.improved_at = writtenAt
+    const entries = point.history as Record<string, unknown>[]
+    entries.push({ date: writtenAt, event: 'improved', evidence: 'GIL (9/10)' })
+    for (const merged of [mergeProfiles(broken, old), mergeProfiles(old, broken)]) {
+      expect(merged.weak_points[0]).toMatchObject({ improved: false, sr: schedule })
+      expect((merged.weak_points[0]?.history as Record<string, unknown>[]).filter(e => e.event === 'improved').map(e => e.session_id)).toEqual(['S'])
+    }
+    expect(mergeProfiles(broken, modern).weak_points[0]?.improved).toBeTrue()
+    entries[1]!.evidence = '独立证据'
+    expect(mergeProfiles(broken, old).weak_points[0]?.improved).toBeTrue()
+  })
 })
