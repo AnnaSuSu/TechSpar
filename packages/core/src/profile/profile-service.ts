@@ -9,7 +9,8 @@ import type { TopicMap } from '../knowledge/model.ts'
 import { fill } from '../interview/prompts.ts'
 import { defaultProfile, type CandidateProfile, type PendingProfileMemory, type ProfileViewMarker, type RetrospectiveResult, type WeakPoint } from './model.ts'
 import { salience } from './prompt-profile.ts'
-import { archiveExpiredPredictions, isActiveObservedWeakPoint, isActivePrediction, isObservedWeakPoint, normalizePointText as normalized, PREDICTION_CONFIRMED, PREDICTION_DISPROVED, PREDICTION_EXPIRED, predictionHistory, predictionKey } from './predicted-weak-points.ts'
+import { coalescePredictions } from './merge.ts'
+import { archiveExpiredPredictions, isActiveObservedWeakPoint, isActivePrediction, isObservedWeakPoint, normalizePredictionText, PREDICTION_CONFIRMED, PREDICTION_DISPROVED, predictionHistory, predictionKey } from './predicted-weak-points.ts'
 import { decisiveScore, replayReviewSchedule } from './spaced-repetition.ts'
 import { correctUnsupportedPraise, linkedScoreSessions, preserveLegacyImprovement, reviewDecision, reviewEvidenceDate } from './review-evidence.ts'
 import type { ProfileDependencies, ProfileMemorySearchResult, ProfileUseCases } from './ports.ts'
@@ -195,6 +196,8 @@ function trimExtractions(profile: CandidateProfile): void {
   const completed = Object.keys(extractions).filter(key => !profile._pending_memory?.[key])
   for (const stale of completed.slice(0, -100)) delete extractions[stale]
 }
+
+function normalized(value: string): string { return value.toLocaleLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '') }
 
 function cosine(left: Float32Array | undefined, right: Float32Array | undefined): number {
   if (!left || !right || left.length !== right.length || !left.length) return -1
@@ -521,11 +524,16 @@ function updateStats(profile: CandidateProfile, session: InterviewSession, extra
 export class ProfileService implements ProfileUseCases, CandidateProfilePort {
   constructor(private readonly deps: ProfileDependencies) {}
 
-  private async profile(userId: string): Promise<CandidateProfile> { return hydrate(await this.deps.repository.load(userId)) }
+  private async profile(userId: string): Promise<CandidateProfile> {
+    const profile = hydrate(await this.deps.repository.load(userId))
+    profile.weak_points = coalescePredictions(profile.weak_points)
+    return profile
+  }
 
   private updateProfile<T>(userId: string, mutate: (profile: CandidateProfile, now: string) => T | Promise<T>): Promise<T> {
     return this.deps.repository.update(userId, (profile) => {
       const now = new Date().toISOString()
+      profile.weak_points = coalescePredictions(profile.weak_points || [])
       archiveExpiredPredictions(profile.weak_points, now)
       return mutate(profile, now)
     })
@@ -632,30 +640,22 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
 
   async addPredictedWeakPoints(input: { userId: string; topic: string; points: string[] }): Promise<void> {
     await this.updateProfile(input.userId, (profile, now) => {
-      const observed = new Set(profile.weak_points.filter(point => isObservedWeakPoint(point) && !point.archived).map(point => normalized(point.point)))
-      const predictions = new Map<string, WeakPoint[]>()
-      for (const point of profile.weak_points) {
-        if (point.source !== 'predicted') continue
-        const key = predictionKey(point.topic, point.point)
-        const copies = predictions.get(key) ?? []
-        copies.push(point)
-        predictions.set(key, copies)
-      }
-      const processed = new Set<string>()
+      const observed = new Set(profile.weak_points.filter(point => isObservedWeakPoint(point) && !point.archived).map(point => normalizePredictionText(point.point)))
+      const predictions = new Map(profile.weak_points.filter(point => point.source === 'predicted').map(point => [predictionKey(point.topic, point.point), point]))
       for (const raw of input.points) {
         const point = raw.trim()
-        const identity = normalized(point)
+        const identity = normalizePredictionText(point)
+        if (!identity || observed.has(identity)) continue
         const key = predictionKey(input.topic, point)
-        if (!identity || observed.has(identity) || processed.has(key)) continue
-        processed.add(key)
-        const copies = predictions.get(key) ?? []
-        if (copies.some(item => item.archived_reason === PREDICTION_DISPROVED)) continue
-        const existing = copies.find(item => !item.archived) ?? copies.find(item => item.archived_reason === PREDICTION_EXPIRED)
+        const existing = predictions.get(key)
+        if (existing?.archived_reason === PREDICTION_DISPROVED) continue
         if (existing) {
           if (existing.archived) unarchive(existing, now)
           existing.last_seen = now
         } else {
-          profile.weak_points.push({ point, topic: input.topic.trim(), source: 'predicted', first_seen: now, last_seen: now, times_seen: 1, improved: false, archived: false })
+          const prediction = { point, topic: input.topic.trim(), source: 'predicted', first_seen: now, last_seen: now, times_seen: 1, improved: false, archived: false }
+          predictions.set(key, prediction)
+          profile.weak_points.push(prediction)
         }
       }
     })
@@ -920,8 +920,9 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
         return domain && hints.some(hint => owners.has(hint) && owners.get(hint) !== domain) ? undefined : target
       }
       function matchPrediction(query: string, threshold: number): ReviewCandidate | undefined {
+        const identity = normalizePredictionText(query)
         for (const group of predictionGroups) {
-          const exact = group.filter(candidate => normalized(candidate.text) === normalized(query))
+          const exact = group.filter(candidate => normalizePredictionText(candidate.text) === identity)
           if (exact.length) return exact.length === 1 ? exact[0] : undefined
           const [best, next] = group.map(candidate => ({ candidate, similarity: cosine(vectors.get(query), vectors.get(candidate.text)) }))
             .filter(match => match.similarity >= threshold)

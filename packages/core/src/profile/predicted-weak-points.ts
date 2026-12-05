@@ -5,12 +5,13 @@ export const PREDICTION_EXPIRED = 'predicted_expired'
 export const PREDICTION_DISPROVED = 'predicted_disproved'
 export const PREDICTION_CONFIRMED = 'prediction_confirmed'
 
-export function normalizePointText(value: string): string {
-  return value.toLocaleLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '')
+export function normalizePredictionText(value: string): string {
+  // Fold full-width ASCII without dropping symbols that distinguish C, C# and C++.
+  return value.normalize('NFC').replace(/[！-～]/gu, char => char.normalize('NFKC')).toLowerCase().replace(/\s+/gu, '')
 }
 
 export function predictionKey(role: unknown, point: string): string {
-  return `${String(role ?? '').trim().toLocaleLowerCase().replace(/\s+/g, ' ')}\0${normalizePointText(point)}`
+  return `${String(role ?? '').trim().toLocaleLowerCase().replace(/\s+/g, ' ')}\0${normalizePredictionText(point)}`
 }
 
 export function isObservedWeakPoint(point: { source?: unknown; axis?: unknown }): boolean {

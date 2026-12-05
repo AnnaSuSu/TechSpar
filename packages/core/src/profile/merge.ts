@@ -1,5 +1,5 @@
 import type { CandidateProfile } from './model.ts'
-import { isObservedWeakPoint, normalizePointText, PREDICTION_CONFIRMED, PREDICTION_DISPROVED, PREDICTION_EXPIRED, predictionHistory, predictionKey, predictionLastSeen } from './predicted-weak-points.ts'
+import { isObservedWeakPoint, normalizePredictionText, PREDICTION_CONFIRMED, PREDICTION_DISPROVED, PREDICTION_EXPIRED, predictionHistory, predictionKey, predictionLastSeen } from './predicted-weak-points.ts'
 import { correctUnsupportedPraise, linkedScoreSessions, mergeReviewImprovement } from './review-evidence.ts'
 import { attributeLegacyReviews, legacyReviewSnapshot, legacySessionByDay, replayReviewSchedule } from './spaced-repetition.ts'
 
@@ -83,6 +83,27 @@ function mergePredictionArchiveState(merged: Record<string, unknown>, local: Rec
   }
 }
 
+export function coalescePredictions<T extends Record<string, unknown>>(points: T[]): T[] {
+  const unique: T[] = []
+  const positions = new Map<string, number>()
+  for (const point of points) {
+    if (point.source === 'predicted' && typeof point.point === 'string') {
+      const key = predictionKey(point.topic, point.point)
+      const position = positions.get(key)
+      if (position !== undefined) {
+        const previous = unique[position]!
+        const merged = mergeFact(previous, point) as T
+        mergePredictionArchiveState(merged, previous, point)
+        unique[position] = merged
+        continue
+      }
+      positions.set(key, unique.length)
+    }
+    unique.push(point)
+  }
+  return unique
+}
+
 function combineObservedAndPredicted(points: Record<string, unknown>[]): Record<string, unknown>[] {
   type Owners = Map<string, Record<string, unknown> | null>
   const owners: Owners = new Map()
@@ -101,7 +122,7 @@ function combineObservedAndPredicted(points: Record<string, unknown>[]): Record<
     }
     // A confirmed observation belongs to the recorded job predictions. Only
     // observations without that history need the legacy topic and text match.
-    const name = normalizePointText(point.point)
+    const name = normalizePredictionText(point.point)
     if (hasConfirmedRole) {
       // Another observation with this name cannot make the job-independent
       // fallback unambiguous merely because the confirmed record was skipped.
@@ -114,7 +135,7 @@ function combineObservedAndPredicted(points: Record<string, unknown>[]): Record<
   return points.filter(point => {
     if (point.source !== 'predicted' || typeof point.point !== 'string') return true
     const key = predictionKey(point.topic, point.point)
-    const observed = owners.has(key) ? owners.get(key) : !point.archived && activeNames.get(normalizePointText(point.point))
+    const observed = owners.has(key) ? owners.get(key) : !point.archived && activeNames.get(normalizePredictionText(point.point))
     if (!observed) return true
     const history = predictionHistory(point.history)
     if (history.length) observed.history = mergeList(Array.isArray(observed.history) ? observed.history : [], history)
@@ -125,14 +146,18 @@ function combineObservedAndPredicted(points: Record<string, unknown>[]): Record<
 function mergeFacts(local: unknown, archive: unknown, reviews?: ReviewSources): Array<Record<string, unknown>> {
   const output = (Array.isArray(local) ? local : []).filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object' && !Array.isArray(item)))
     .map(item => clone(reviews ? attributeLegacyReviews(item, reviews.localSession) : item))
-  const key = (item: Record<string, unknown>) => {
-    if (reviews && item.source === 'predicted' && typeof item.point === 'string') return `${predictionKey(item.topic, item.point)}\0predicted`
-    return `${normalized(item.topic)}\0${normalized(item.point)}${reviews && item.source === 'consolidated' ? '\0consolidated' : ''}`
-  }
-  const index = new Map(output.map((item, position) => [key(item), position]))
+  const key = (item: Record<string, unknown>) => `${normalized(item.topic)}\0${normalized(item.point)}${reviews && item.source === 'consolidated' ? '\0consolidated' : ''}`
+  const index = new Map<string, number>()
+  output.forEach((item, position) => {
+    if (!reviews || item.source !== 'predicted') index.set(key(item), position)
+  })
   for (const item of (Array.isArray(archive) ? archive : [])) {
     if (!item || typeof item !== 'object' || Array.isArray(item)) continue
     const source = reviews ? attributeLegacyReviews(item, reviews.archiveSession) : item as Record<string, unknown>
+    if (reviews && source.source === 'predicted') {
+      output.push(clone(source))
+      continue
+    }
     const marker = key(source); const position = index.get(marker)
     if (position === undefined) { index.set(marker, output.length); output.push(clone(source)); continue }
     let previous = output[position]!
@@ -142,12 +167,9 @@ function mergeFacts(local: unknown, archive: unknown, reviews?: ReviewSources): 
       incoming = legacyReviewSnapshot(incoming, output[position]!, reviews.archiveSession)
     }
     const merged = mergeFact(previous, incoming)
-    if (reviews) {
-      if (merged.source === 'predicted') mergePredictionArchiveState(merged, previous, incoming)
-      else if (isObservedWeakPoint(merged)) {
-        replayReviewSchedule(merged, [previous, incoming])
-        mergeReviewImprovement(merged, previous, incoming, reviews.scoredSessions)
-      }
+    if (reviews && isObservedWeakPoint(merged)) {
+      replayReviewSchedule(merged, [previous, incoming])
+      mergeReviewImprovement(merged, previous, incoming, reviews.scoredSessions)
     }
     output[position] = merged
   }
@@ -156,7 +178,7 @@ function mergeFacts(local: unknown, archive: unknown, reviews?: ReviewSources): 
     for (const point of output) {
       if (isObservedWeakPoint(point)) correctUnsupportedPraise(point, reviews.scoredSessions)
     }
-    return combineObservedAndPredicted(output)
+    return combineObservedAndPredicted(coalescePredictions(output))
   }
   return output
 }
