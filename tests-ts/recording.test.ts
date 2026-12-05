@@ -125,7 +125,7 @@ describe('recording review', () => {
       async afterReview({ session }) { profileWrites += 1; expect(session.status).toBe('reviewed'); return {} },
     }
     const ai = new Replies([
-      JSON.stringify({ qa_pairs: [{ id: 1, question: '解释事件循环', answer: '任务队列与调用栈协作', focus_area: '运行时' }] }),
+      JSON.stringify({ qa_pairs: [{ id: 1, question: '解释事件循环', answer: '任务队列与调用栈协作', focus_area: '运行时', topic: 'js' }] }),
       JSON.stringify({ scores: [{ question_id: 1, score: 8, assessment: '核心正确', improvement: '补充微任务', key_missing: ['微任务'] }], overall: { avg_score: 8, summary: '整体清晰', new_weak_points: [{ point: '微任务细节', topic: 'js' }], new_strong_points: [] } }),
     ])
     const service = new RecordingService({ sessions, tasks, ids: { next: () => 'recording-1' }, ai, profile, transcription: { async transcribe() { return '' } } })
@@ -134,6 +134,7 @@ describe('recording review', () => {
     expect(await sessions.get('recording-1', 'user-a')).toMatchObject({ mode: 'recording', status: 'reviewing', meta: { recording_mode: 'dual', company: '示例公司' } })
     await service.runAnalysisTask(task('recording-1'))
     const reviewed = await sessions.get('recording-1', 'user-a')
+    expect(reviewed?.questions[0]?.topic).toBe('js')
     expect(reviewed).toMatchObject({ status: 'reviewed', scores: [{ question_id: 1, score: 8, difficulty: 3 }] })
     expect(reviewed?.review).toContain('任务队列与调用栈协作')
     expect(reviewed?.meta.source_transcript).toBeString()

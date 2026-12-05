@@ -1,6 +1,6 @@
 import type { CandidateProfile } from './model.ts'
-import { mergeReviewImprovement } from './review-evidence.ts'
-import { replayReviewSchedule } from './spaced-repetition.ts'
+import { correctUnsupportedPraise, mergeReviewImprovement } from './review-evidence.ts'
+import { legacyReviewSnapshot, legacySessionByDay, replayReviewSchedule } from './spaced-repetition.ts'
 
 function clone<T>(value: T): T { return structuredClone(value) }
 function canonical(value: unknown): string {
@@ -54,7 +54,7 @@ function mergeFact(local: Record<string, unknown>, archive: Record<string, unkno
   for (const key of ['history', 'examples', 'consolidates']) if (Array.isArray(local[key]) && Array.isArray(archive[key])) { const list = mergeList(local[key] as unknown[], archive[key] as unknown[]); output[key] = key === 'examples' ? list.slice(-5) : list }
   return output
 }
-function mergeFacts(local: unknown, archive: unknown, includeSource: boolean): Array<Record<string, unknown>> {
+function mergeFacts(local: unknown, archive: unknown, includeSource: boolean, sessionLookups?: Array<ReturnType<typeof legacySessionByDay>>): Array<Record<string, unknown>> {
   const output = (Array.isArray(local) ? local : []).filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object' && !Array.isArray(item))).map(clone)
   const key = (item: Record<string, unknown>) => `${normalized(item.topic)}\0${normalized(item.point)}${includeSource && item.source === 'consolidated' ? '\0consolidated' : ''}`
   const index = new Map(output.map((item, position) => [key(item), position]))
@@ -62,12 +62,24 @@ function mergeFacts(local: unknown, archive: unknown, includeSource: boolean): A
     if (!item || typeof item !== 'object' || Array.isArray(item)) continue
     const source = item as Record<string, unknown>; const marker = key(source); const position = index.get(marker)
     if (position === undefined) { index.set(marker, output.length); output.push(clone(source)); continue }
-    const merged = mergeFact(output[position]!, source)
+    let previous = output[position]!
+    let incoming = source
+    if (sessionLookups && (previous.sr_baseline != null || incoming.sr_baseline != null)) {
+      previous = legacyReviewSnapshot(previous, sessionLookups[0]!)
+      incoming = legacyReviewSnapshot(incoming, sessionLookups[1]!)
+    }
+    const merged = mergeFact(previous, incoming)
     if (includeSource && merged.source !== 'consolidated' && merged.axis !== 'performance') {
-      replayReviewSchedule(merged, [output[position]!, source])
-      mergeReviewImprovement(merged, output[position]!, source)
+      replayReviewSchedule(merged, [previous, incoming])
+      mergeReviewImprovement(merged, previous, incoming)
     }
     output[position] = merged
+  }
+  // A single pre-fix archive can already contain both copies of a scored session.
+  if (includeSource) {
+    for (const point of output) {
+      if (point.source !== 'consolidated' && point.axis !== 'performance') correctUnsupportedPraise(point)
+    }
   }
   return output
 }
@@ -113,7 +125,7 @@ export function mergeProfiles(local: CandidateProfile, archive: CandidateProfile
       if (original !== undefined) extractions[sessionId] = clone(original)
     }
   }
-  output.weak_points = mergeFacts(local.weak_points, archive.weak_points, true) as CandidateProfile['weak_points']
+  output.weak_points = mergeFacts(local.weak_points, archive.weak_points, true, [legacySessionByDay(local), legacySessionByDay(archive)]) as CandidateProfile['weak_points']
   output.strong_points = mergeFacts(local.strong_points, archive.strong_points, false) as CandidateProfile['strong_points']
   output.behavior_signals = mergeBehaviorSignals(local.behavior_signals, archive.behavior_signals)
   output.topic_mastery = mergeTopicMastery(local.topic_mastery, archive.topic_mastery)

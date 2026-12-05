@@ -1,3 +1,5 @@
+import type { CandidateProfile } from './model.ts'
+
 export function sm2Update(state: Record<string, unknown>, score: number, today = new Date()): Record<string, unknown> {
   const quality = score <= 2 ? 0 : score <= 4 ? 2 : score <= 5 ? 3 : score <= 7 ? 4 : 5
   let ease = Number(state.ease_factor || 2.5)
@@ -11,7 +13,7 @@ export function sm2Update(state: Record<string, unknown>, score: number, today =
 }
 
 type State = Record<string, unknown>
-type Review = { event: 'reviewed'; sm2: true; session_id: string; date: string; score: number; evidence?: string; negative_evidence?: boolean }
+type Review = { event: 'reviewed'; sm2: true; session_id: string; date: string; score: number; evidence?: string; negative_evidence?: boolean; sm2_legacy?: boolean }
 
 // Across either matching questions or archive copies of one session, keep the
 // lowest failing score if present, otherwise the highest score.
@@ -34,8 +36,12 @@ function compare(a: Review, b: Review): number {
 }
 
 function combine(a: Review, b: Review): Review {
+  // An anonymous legacy review could use an overall fallback score. Once the
+  // question has an attributable score, prefer it over that fallback.
+  let chosen = decisiveScore(a, b)
+  if (a.score >= 5 && b.score >= 5 && Boolean(a.sm2_legacy) !== Boolean(b.sm2_legacy)) chosen = a.sm2_legacy ? b : a
   return {
-    ...decisiveScore(a, b),
+    ...chosen,
     date: new Date(Math.min(Date.parse(a.date), Date.parse(b.date))).toISOString(),
     ...(a.negative_evidence || b.negative_evidence ? { negative_evidence: true } : {}),
   }
@@ -60,6 +66,41 @@ function compareBaselines(a: State, b: State): number {
     || Object.keys(a).length - Object.keys(b).length || key(a).localeCompare(key(b))
 }
 
+// The old writer used the UTC day of the profile update in score_history. An
+// anonymous review can be linked only if its source identifies a single session.
+export function legacySessionByDay(profile: CandidateProfile): (date: string) => string | undefined {
+  const dates = new Map<string, string | undefined>()
+  const ids = new Set(Object.keys(profile.session_extractions ?? {}))
+  const recorded = new Set<string>()
+  for (const row of profile.stats?.score_history ?? []) {
+    if (typeof row?.session_id !== 'string' || typeof row.date !== 'string') continue
+    ids.add(row.session_id)
+    recorded.add(row.session_id)
+    const day = row.date.slice(0, 10)
+    if (!dates.has(day)) dates.set(day, row.session_id)
+    else if (dates.get(day) !== row.session_id) dates.set(day, undefined)
+  }
+  const only = profile.stats?.total_sessions === 1 && ids.size === 1 ? [...ids][0] : undefined
+  const complete = profile.stats?.total_sessions === recorded.size && ids.size === recorded.size
+  return date => complete ? dates.get(date.slice(0, 10)) ?? only : only
+}
+
+export function legacyReviewSnapshot(point: State, sessionByDay: (date: string) => string | undefined): State {
+  if (!Array.isArray(point.history) || !point.history.some(entry => entry?.event === 'reviewed' && entry.sm2 !== true)) return point
+  const history = point.history.map(entry => {
+    if (entry?.event !== 'reviewed' || entry.session_id || typeof entry.date !== 'string') return entry
+    const id = sessionByDay(entry.date)
+    return id ? { ...entry, session_id: id, sm2_legacy: true } : entry
+  })
+  const scores = history.filter(entry => entry?.event === 'reviewed' && entry.sm2 !== true).map(entry => ({ ...entry, sm2: true }))
+  if (!scores.length || !scores.every(tracked) || new Set(scores.map(entry => entry.session_id)).size !== scores.length) return { ...point, history }
+  const rebuilt = scores.sort(compare).reduce((state, entry) => sm2Update(state, entry.score, new Date(entry.date)), {} as State)
+  if (Object.keys(rebuilt).some(key => rebuilt[key] !== baseline(point)[key])) return { ...point, history }
+  // Only promote old observations when they reproduce the entire saved schedule.
+  // Unknown earlier practice remains inside its opaque baseline otherwise.
+  return { ...point, sr_baseline: {}, history: history.map(entry => entry?.event === 'reviewed' ? { ...entry, sm2: true } : entry) }
+}
+
 export function replayReviewSchedule(point: State, sources: State[] = [point]): void {
   if (!Array.isArray(point.history)) return
   const reviews = new Map<string, Review>()
@@ -71,21 +112,38 @@ export function replayReviewSchedule(point: State, sources: State[] = [point]): 
   if (!reviews.size) return
   const start = sources.map(baseline).sort(compareBaselines).at(-1)!
   const cutoff = baselineDay(start)
+  const covered = new Map<string, boolean>()
+  for (const source of sources) {
+    if (!Object.keys(start).length || compareBaselines(baseline(source), start) !== 0 || !Array.isArray(source.history)) continue
+    for (const entry of source.history) {
+      if (entry?.event === 'reviewed' && (entry.sm2 !== true || entry.sm2_in_baseline === true) && typeof entry.session_id === 'string' && typeof entry.score === 'number') {
+        covered.set(entry.session_id, covered.get(entry.session_id) === true || entry.negative_evidence === true || entry.score < 5)
+      }
+    }
+  }
   let state = start
   const ordered = [...reviews.values()].sort(compare)
   for (const review of ordered) {
-    if (Date.parse(review.date) >= cutoff) state = sm2Update(state, review.score, new Date(review.date))
+    if (!covered.has(review.session_id) && Date.parse(review.date) >= cutoff) state = sm2Update(state, review.score, new Date(review.date))
   }
   point.sr_baseline = start
   point.sr = state
   if (sources.length > 1) {
     // Keep other events in their original positions. One canonical review per
     // session also prevents subsequent archive imports from growing the history.
+    const emitted = new Set<string>()
     point.history = point.history.flatMap(entry => {
-      if (!tracked(entry)) return [entry]
+      if (!tracked(entry)) {
+        if (entry?.event === 'reviewed' && covered.has(entry.session_id) && reviews.get(entry.session_id)?.score === entry.score) return []
+        return [entry]
+      }
       const review = reviews.get(entry.session_id)
-      reviews.delete(entry.session_id)
-      return review ? [review] : []
+      if (!review || emitted.has(review.session_id)) return []
+      emitted.add(review.session_id)
+      if (!covered.has(review.session_id)) return [review]
+      // Keep the actual scored evidence for improvement decisions while the
+      // opaque legacy baseline continues to own its SM-2 update.
+      return [{ ...review, sm2_in_baseline: true, ...(covered.get(review.session_id) && { negative_evidence: true }) }]
     })
   }
 }
