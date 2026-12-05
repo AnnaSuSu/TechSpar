@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from 'bun:test'
+import { afterEach, describe, expect, setSystemTime, test } from 'bun:test'
 import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -369,7 +369,15 @@ describe('weak-point improvement evidence', () => {
       expect(stored).toHaveLength(initial.weak_points.length)
       const changed = stored.filter(p => pointHistory(p).length)
       if (scenario === 'two jobs') expect(changed).toBeEmpty()
-      else expect(changed.map(p => [p.topic, p.improved])).toEqual([[scenario === 'in-domain observed' ? 'postgres' : '开发工程师', scenario !== 'weak']])
+      else if (scenario === 'in-domain observed') {
+        expect(changed).toHaveLength(2)
+        expect(changed).toContainEqual(expect.objectContaining({ topic: 'postgres', source: 'session', improved: true }))
+        expect(changed).toContainEqual(expect.objectContaining({ topic: '开发工程师', source: 'predicted', archived_reason: 'predicted_disproved' }))
+      } else {
+        expect(changed).toHaveLength(1)
+        if (scenario === 'weak') expect(changed[0]).toMatchObject({ topic: 'postgres', improved: false, source: 'observed', times_seen: 1 })
+        if (scenario === 'score') expect(changed[0]).toMatchObject({ topic: '开发工程师', source: 'predicted', archived_reason: 'predicted_disproved' })
+      }
     } finally { sessions.close(); vectors.close() }
   })
 
@@ -1167,13 +1175,14 @@ describe('long-term profile loop', () => {
   })
 })
 
-test('Copilot reviews validate predicted weaknesses, update SM-2 and count once without topic pollution', async () => {
+test('Copilot first disproves a prediction, then confirms it when the review explicitly identifies it', async () => {
   const { service, repository, sessions, vectors } = await fixture([
     JSON.stringify({ session_summary: 'GIL 讲解清晰', weak_points: [], strong_points: [{ point: 'GIL 原理清晰', topic: 'python' }], behavior_signals: [], avg_score: 9 }),
     JSON.stringify({ session_summary: 'GIL 原理仍不清楚', weak_points: [{ point: 'GIL 原理不清楚', topic: 'python' }], strong_points: [], behavior_signals: [], avg_score: 3 }),
   ])
   const initial = defaultProfile()
-  initial.weak_points.push({ point: 'GIL 原理', topic: 'python', source: 'predicted', improved: false, times_seen: 1, sr: {} })
+  const original = { point: 'GIL 原理', topic: '后端岗', source: 'predicted', improved: false, times_seen: 4, last_seen: new Date().toISOString(), history: [{ event: '预测历史' }] }
+  initial.weak_points.push(original)
   await repository.save('user-a', initial)
   try {
     const first = reviewedSession({ session_id: 'copilot-good', mode: 'copilot', topic: null, scores: [{ question_id: 1, score: 9 }], overall: { avg_score: 9 } })
@@ -1181,13 +1190,415 @@ test('Copilot reviews validate predicted weaknesses, update SM-2 and count once 
     await service.afterReview({ userId: 'user-a', session: first })
     let stored = await repository.load('user-a')
     expect(stored.stats).toMatchObject({ copilot_sessions: 1, copilot_avg_score: 9, total_sessions: 1, score_history: [{ mode: 'copilot' }] })
-    expect(stored.weak_points[0]).toMatchObject({ improved: true, sr: { last_score: 9 } })
+    expect(stored.weak_points[0]).toMatchObject({ source: 'predicted', archived: true, archived_reason: 'predicted_disproved', improved: false })
+    expect(stored.weak_points[0]!.sr).toBeUndefined()
+    await service.addPredictedWeakPoints({ userId: 'user-a', topic: original.topic, points: [original.point] })
+    expect((await repository.load('user-a')).weak_points).toEqual(stored.weak_points)
     await service.afterReview({ userId: 'user-a', session: reviewedSession({ session_id: 'copilot-bad', mode: 'copilot', topic: null }) })
     stored = await repository.load('user-a')
     expect(stored.stats).toMatchObject({ copilot_sessions: 2, copilot_avg_score: 6, total_sessions: 2 })
-    expect(stored.weak_points[0]).toMatchObject({ improved: false, sr: { last_score: 3, repetitions: 0 } })
+    expect(stored.weak_points).toHaveLength(1)
+    expect(stored.weak_points[0]).toMatchObject({ source: 'observed', topic: 'python', times_seen: 1, improved: false, sr: { last_score: 3, repetitions: 0 } })
+    expect(stored.weak_points[0]!.archived).toBeFalsy()
+    expect(stored.weak_points[0]!.history).toContainEqual(expect.objectContaining(original.history[0]!))
     expect(stored.topic_mastery).toEqual({})
   } finally { sessions.close(); vectors.close() }
+})
+
+describe('JD prediction lifecycle', () => {
+  const role = '后端岗'
+  const point = 'GIL 原理'
+  const old = '2020-01-01T00:00:00.000Z'
+  const recent = () => new Date(Date.now() - 86400000).toISOString()
+  const extraction = (weak = false) => JSON.stringify({
+    session_summary: '复盘', weak_points: weak ? [{ point, topic: 'Python 解释器' }] : [],
+    strong_points: [{ point, topic: 'python' }], behavior_signals: [],
+  })
+  const prediction = () => ({ point, topic: role, source: 'predicted', first_seen: old, last_seen: recent(), times_seen: 3, improved: false })
+
+  test('prediction keys preserve language symbols through prep, scoring and backup merge', async () => {
+    const { service, repository, sessions, vectors } = await fixture([extraction()])
+    const initial = defaultProfile()
+    const observed = { point: 'C# 泛型', topic: 'csharp', source: 'observed' }
+    initial.weak_points = [observed]
+    try {
+      await repository.save('user-a', initial)
+      await service.addPredictedWeakPoints({
+        userId: 'user-a', topic: role, points: ['C# 基础', 'C++ 基础', 'Ｃ＃基础', 'C 基础', 'C++ 泛型', 'c#泛型'],
+      })
+      const expected = ['C# 基础', 'C++ 基础', 'C 基础', 'C++ 泛型']
+      const prepared = await repository.load('user-a')
+      expect(prepared.weak_points.filter(item => item.source === 'predicted').map(item => item.point)).toEqual(expected)
+
+      await service.afterReview({ userId: 'user-a', session: reviewedSession({
+        topic: 'csharp', questions: [{ id: 1, question: 'C#基础' }], scores: [{ question_id: 1, score: 9 }],
+      }) })
+      const reviewed = await repository.load('user-a')
+      for (const profile of [reviewed, mergeProfiles(prepared, reviewed), mergeProfiles(reviewed, prepared)]) {
+        const predictions = profile.weak_points.filter(item => item.source === 'predicted')
+        expect(predictions.map(item => item.point)).toEqual(expected)
+        expect(predictions.filter(item => item.archived)).toMatchObject([{ point: 'C# 基础', archived_reason: 'predicted_disproved' }])
+      }
+    } finally { sessions.close(); vectors.close() }
+  })
+
+  test('a legacy spelling duplicate is reviewed and promoted once, preserving both histories', async () => {
+    const { service, repository, sessions, vectors } = await fixture([extraction(), extraction(), extraction(true)])
+    const initial = defaultProfile()
+    const earlier = { date: old, event: 'legacy_first' }
+    const later = { date: recent(), event: 'legacy_later' }
+    initial.weak_points = [
+      { ...prediction(), history: [earlier] },
+      { ...prediction(), point: 'GIL原理', history: [earlier, later] },
+    ]
+    const review = (sessionId: string, scores: number[]) => service.afterReview({ userId: 'user-a', session: reviewedSession({
+      session_id: sessionId,
+      questions: scores.map((_, id) => ({ id, question: id === 0 ? 'GIL原理' : point })),
+      scores: scores.map((score, id) => ({ question_id: id, score })),
+    }) })
+    try {
+      await repository.save('user-a', initial)
+      expect((await service.get(context)).weak_points).toMatchObject([{ point, source: 'predicted', history: [earlier, later] }])
+      expect((await repository.load('user-a')).weak_points).toHaveLength(2)
+      await review('legacy-low', [4, 9])
+      const afterLow = (await repository.load('user-a')).weak_points
+      expect(afterLow).toHaveLength(1)
+      expect(afterLow[0]?.archived).toBeFalsy()
+      expect(afterLow[0]?.history).toMatchObject([earlier, later, { session_id: 'legacy-low', score: 4 }])
+
+      await review('legacy-high', [9])
+      expect((await repository.load('user-a')).weak_points).toMatchObject([{
+        point, source: 'predicted', archived_reason: 'predicted_disproved',
+      }])
+
+      await review('legacy-confirmed', [9])
+      const confirmed = (await repository.load('user-a')).weak_points
+      expect(confirmed).toMatchObject([{ point, source: 'observed', topic: 'python', times_seen: 1, sr: { last_score: 9 } }])
+      expect(confirmed[0]?.history).toEqual(expect.arrayContaining([
+        { ...earlier, prediction_only: true }, { ...later, prediction_only: true },
+        expect.objectContaining({ event: 'prediction_confirmed', role }),
+      ]))
+    } finally { sessions.close(); vectors.close() }
+  })
+
+  test('merging legacy duplicates preserves disproof and history in both directions', () => {
+    const local = defaultProfile(), backup = defaultProfile()
+    const original = prediction()
+    const otherRole = { ...original, topic: '平台岗' }
+    const earlier = { date: old, event: 'legacy_first' }
+    const later = { date: recent(), event: 'legacy_later' }
+    const reviewed = { date: recent(), event: 'prediction_reviewed', session_id: 'disproof', score: 9 }
+    local.weak_points = [{ ...original, history: [earlier] }, { ...original, point: 'GIL原理', history: [earlier, later] }, otherRole]
+    backup.weak_points = [{ ...original, archived: true, archived_at: recent(), archived_reason: 'predicted_disproved', history: [reviewed] }]
+
+    for (const merged of [mergeProfiles(local, backup), mergeProfiles(backup, local)]) {
+      expect(merged.weak_points).toHaveLength(2)
+      const disproved = merged.weak_points.find(item => item.topic === role)
+      expect(disproved).toMatchObject({ archived: true, archived_reason: 'predicted_disproved' })
+      expect(disproved?.history).toHaveLength(3)
+      expect(disproved?.history).toEqual(expect.arrayContaining([earlier, later, reviewed]))
+      expect(merged.weak_points.find(item => item.topic === otherRole.topic)).toEqual(otherRole)
+      expect(mergeProfiles(merged, local).weak_points).toEqual(merged.weak_points)
+    }
+  })
+
+  test('drill scores review both a legacy observation and its matching job prediction', async () => {
+    const { service, repository, sessions, vectors } = await fixture([extraction(), extraction()])
+    const initial = defaultProfile()
+    initial.weak_points = [{ point, topic: 'python', source: 'session', improved: false }, prediction()]
+    try {
+      await repository.save('user-a', initial)
+      for (const { sessionId, date, scores, decisive, disproved } of [
+        { sessionId: 'conflicting-scores', date: '2026-11-04T12:00:00Z', scores: [4, 9], decisive: 4, disproved: false },
+        { sessionId: 'high-score', date: '2026-11-05T12:00:00Z', scores: [9], decisive: 9, disproved: true },
+      ]) {
+        await service.afterReview({ userId: 'user-a', session: reviewedSession({
+          session_id: sessionId, mode: 'topic_drill', topic: 'python', created_at: date,
+          questions: scores.map((_, id) => ({ id, question: point })),
+          scores: scores.map((score, id) => ({ question_id: id, score })),
+        }) })
+        const [observed, predicted] = (await repository.load('user-a')).weak_points
+        expect(observed).toMatchObject({ source: 'session', improved: disproved, sr: { last_score: decisive } })
+        expect(predicted).toMatchObject({ source: 'predicted', improved: false })
+        expect(Boolean(predicted!.archived)).toBe(disproved)
+        expect(predicted!.archived_reason).toBe(disproved ? 'predicted_disproved' : undefined)
+        expect(predicted!.history).toContainEqual(expect.objectContaining({ session_id: sessionId, score: decisive }))
+        expect(predicted!.sr).toBeUndefined()
+      }
+    } finally { sessions.close(); vectors.close() }
+  })
+
+  test('resume extraction confirms only the matching target role when two jobs predict the same point', async () => {
+    const { service, repository, sessions, vectors } = await fixture([extraction(true)])
+    const otherJob = { ...prediction(), topic: '平台岗' }
+    const initial = defaultProfile()
+    initial.weak_points = [otherJob, prediction()]
+    try {
+      await repository.save('user-a', initial)
+      await service.afterReview({ userId: 'user-a', session: reviewedSession({
+        mode: 'resume', topic: null, meta: { target_role: role }, questions: [], scores: [],
+      }) })
+      const points = (await repository.load('user-a')).weak_points
+      expect(points).toHaveLength(2)
+      expect(points.find(item => item.source === 'predicted')).toEqual(otherJob)
+      const confirmed = points.find(item => item.source === 'observed')
+      expect(confirmed).toMatchObject({ point, topic: 'Python 解释器' })
+      expect(confirmed?.history).toContainEqual(expect.objectContaining({ event: 'prediction_confirmed', role }))
+    } finally { sessions.close(); vectors.close() }
+  })
+
+  test('repeated evidence stays with the confirmed role across extraction and scoring', async () => {
+    const weak = { point, topic: 'python' }
+    const extractions = [[weak], [weak, weak]]
+    const replies = extractions.map(weak_points => JSON.stringify({ session_summary: '复盘', weak_points, strong_points: [], behavior_signals: [] }))
+    const { service, repository, sessions, vectors } = await fixture(replies)
+    const initial = defaultProfile()
+    // The other job matches the extraction verbatim; the actual job uses a synonym.
+    const otherJob = { ...prediction(), topic: '平台岗' }
+    initial.weak_points = [otherJob, { ...prediction(), point: '全局解释器锁机制' }]
+    try {
+      for (const weakPoints of extractions) {
+        await repository.save('user-a', initial)
+        await service.afterReview({ userId: 'user-a', session: reviewedSession({
+          session_id: `recording-${weakPoints.length}`, mode: 'recording', topic: null, meta: { position: role, recording_mode: 'dual' },
+          questions: [{ id: 1, question: point }], scores: [{ question_id: 1, score: 9 }], overall: { avg_score: 6 },
+        }) })
+        const points = (await repository.load('user-a')).weak_points
+        expect(points).toHaveLength(2)
+        expect(points.find(item => item.source === 'predicted')).toEqual(otherJob)
+        const confirmed = points.find(item => item.source === 'observed')!
+        expect(confirmed).toMatchObject({ topic: 'python', improved: false, times_seen: 1, sr: { last_score: 9 } })
+        expect((confirmed.history as Record<string, unknown>[]).filter(entry => entry.event === 'prediction_confirmed'))
+          .toEqual([expect.objectContaining({ role })])
+      }
+    } finally { sessions.close(); vectors.close() }
+  })
+
+  test.each([
+    { scores: [4, 9], reason: undefined }, { scores: [9, 4], reason: undefined },
+    { scores: [7], reason: undefined }, { scores: [7, 8], reason: 'predicted_disproved' },
+  ])('drill scores $scores resolve a job prediction once without starting SM-2', async ({ scores, reason }) => {
+    const { service, repository, sessions, vectors } = await fixture([extraction()])
+    const initial = defaultProfile(); initial.weak_points = [prediction()]
+    try {
+      await repository.save('user-a', initial)
+      await service.afterReview({ userId: 'user-a', session: reviewedSession({
+        questions: scores.map((_, id) => ({ id, question: point })), scores: scores.map((score, id) => ({ question_id: id, score })),
+      }) })
+      const stored = (await repository.load('user-a')).weak_points[0]!
+      expect(stored).toMatchObject({ source: 'predicted', topic: role, improved: false })
+      expect(stored.archived_reason).toBe(reason)
+      expect(Boolean(stored.archived)).toBe(Boolean(reason))
+      expect(stored.sr).toBeUndefined()
+      if (scores.some(score => score < 5)) expect(stored.history).toContainEqual(expect.objectContaining({ session_id: 'session-1' }))
+    } finally { sessions.close(); vectors.close() }
+  })
+
+  test('even an expired prediction becomes an observation on explicit extraction despite a high drill score', async () => {
+    const { service, repository, sessions, vectors } = await fixture([extraction(), extraction(true)])
+    const initial = defaultProfile()
+    const legacyImprovement = { date: recent(), event: 'improved' }
+    initial.weak_points = [{
+      ...prediction(), last_seen: old, improved: true, improved_at: legacyImprovement.date, history: [legacyImprovement],
+      sr: { last_score: 9, repetitions: 4 },
+    }]
+    try {
+      await repository.save('user-a', initial)
+      const scored = { scores: [{ question_id: 1, score: 9 }] }
+      await service.afterReview({ userId: 'user-a', session: reviewedSession({ ...scored, session_id: 'score-after-expiry' }) })
+      expect((await repository.load('user-a')).weak_points[0]).toMatchObject({ source: 'predicted', archived_reason: 'predicted_expired' })
+      // Backfilling an earlier real interview must not replay a legacy improvement from an unverified forecast.
+      await service.afterReview({ userId: 'user-a', session: reviewedSession({ ...scored, session_id: 'explicit-observation', created_at: '2021-01-01T00:00:00Z' }) })
+      const promoted = await repository.load('user-a')
+      const points = promoted.weak_points
+      expect(points).toHaveLength(1)
+      const converted = points[0]!
+      expect(converted).toMatchObject({ source: 'observed', topic: 'python', times_seen: 1, improved: false, sr: { last_score: 9, repetitions: 1 } })
+      expect(converted.first_seen).toEqual(converted.last_seen)
+      expect(Date.parse(converted.first_seen!)).toBeGreaterThan(Date.parse(old))
+      expect(converted.history).toContainEqual(expect.objectContaining(legacyImprovement))
+      expect(converted.archived).toBeFalsy()
+      for (const merged of [mergeProfiles(initial, promoted), mergeProfiles(promoted, initial)]) {
+        expect(merged.weak_points).toHaveLength(1)
+        expect(merged.weak_points[0]).toMatchObject({ topic: 'python', source: 'observed', first_seen: converted.first_seen, times_seen: 1, improved: false, sr: converted.sr })
+        expect(merged.weak_points[0]!.history).toContainEqual(expect.objectContaining(legacyImprovement))
+      }
+    } finally { sessions.close(); vectors.close() }
+  })
+
+  test.each(['predicted_expired', 'predicted_disproved'])('a low score records evidence on an archived %s prediction without changing the archive', async reason => {
+    const { service, repository, sessions, vectors } = await fixture([JSON.stringify({
+      session_summary: '需要练习', weak_points: [], strong_points: [], behavior_signals: [],
+    })])
+    const initial = defaultProfile()
+    initial.weak_points = [{ ...prediction(), archived: true, archived_reason: reason }]
+    try {
+      await repository.save('user-a', initial)
+      await service.afterReview({ userId: 'user-a', session: reviewedSession({
+        questions: [{ id: 1, question: point }], scores: [{ question_id: 1, score: 4 }],
+      }) })
+      expect((await repository.load('user-a')).weak_points[0]).toMatchObject({
+        source: 'predicted', archived: true, archived_reason: reason,
+        history: [expect.objectContaining({ event: 'prediction_reviewed', score: 4, session_id: 'session-1' })],
+      })
+    } finally { sessions.close(); vectors.close() }
+  })
+
+  test('two unscored strong-point matches leave a prediction awaiting validation', async () => {
+    const { service, repository, sessions, vectors } = await fixture([extraction(), extraction()])
+    const initial = defaultProfile(); initial.weak_points = [prediction()]
+    try {
+      await repository.save('user-a', initial)
+      for (const session_id of ['praise-one', 'praise-two']) {
+        await service.afterReview({ userId: 'user-a', session: reviewedSession({ session_id, mode: 'resume', topic: null, questions: [], scores: [] }) })
+      }
+      const stored = (await repository.load('user-a')).weak_points[0]!
+      expect(stored).toMatchObject(initial.weak_points[0]!)
+      expect(stored.archived).toBeFalsy()
+      expect(stored.sr).toBeUndefined()
+    } finally { sessions.close(); vectors.close() }
+  })
+
+  test('prep renews or reopens a prediction in place and skips normalized observations in another topic', async () => {
+    const { service, repository, sessions, vectors } = await fixture([])
+    const initial = defaultProfile()
+    const observed = { topic: 'database', point: 'B Tree', source: 'session', times_seen: 2, last_seen: old }
+    const expired = { ...prediction(), last_seen: old, history: [{ date: old, event: 'from_backup' }] }
+    const expiredOther = { ...expired, point: '网络重试' }
+    initial.weak_points = [observed, expired, expiredOther]
+    try {
+      await repository.save('user-a', initial)
+      await service.addPredictedWeakPoints({ userId: 'user-a', topic: role, points: ['b tree', point] })
+      const stored = await repository.load('user-a')
+      expect(stored.weak_points).toHaveLength(3)
+      expect(stored.weak_points[0]).toEqual(observed)
+      const reopened = stored.weak_points[1]!
+      expect(reopened).toMatchObject({ point, source: 'predicted', archived: false })
+      expect(reopened.archived_reason).toBeUndefined()
+      expect(reopened.history).toContainEqual(expired.history[0])
+      expect(Date.parse(reopened.last_seen!)).toBeGreaterThan(Date.parse(old))
+      expect(stored.weak_points[2]).toMatchObject({ archived: true, archived_reason: 'predicted_expired' })
+      const backup = defaultProfile()
+      backup.weak_points = [{ ...expired, archived: true, archived_at: old, archived_reason: 'predicted_expired' }]
+      for (const merged of [mergeProfiles(backup, stored), mergeProfiles(stored, backup)]) {
+        expect(merged.weak_points.filter(item => item.point === point)).toMatchObject([{ archived: false }])
+      }
+      await service.addPredictedWeakPoints({ userId: 'user-a', topic: role, points: [point] })
+      const renewed = (await repository.load('user-a')).weak_points
+      expect(renewed).toHaveLength(3)
+      expect(renewed[1]!.first_seen).toBe(reopened.first_seen)
+      expect(Date.parse(renewed[1]!.last_seen!)).toBeGreaterThanOrEqual(Date.parse(reopened.last_seen!))
+    } finally { sessions.close(); vectors.close() }
+  })
+
+  test.each(['observed', 'session', undefined])('merging either direction preserves an observed fact with source %s', source => {
+    const left = defaultProfile(), right = defaultProfile()
+    left.weak_points = [{ ...prediction(), archived: true, archived_reason: 'predicted_disproved', archived_at: recent() }]
+    right.weak_points = [{ point, topic: role, source, first_seen: recent(), times_seen: 1, sr: { last_score: 3 } }]
+    for (const profile of [mergeProfiles(left, right), mergeProfiles(right, left)]) {
+      expect(profile.weak_points).toHaveLength(1)
+      const merged = profile.weak_points[0]!
+      expect(merged.source).not.toBe('predicted')
+      expect(merged.sr).toMatchObject({ last_score: 3 })
+      expect(merged.archived).toBeFalsy()
+    }
+  })
+
+  test('merging a confirmed prediction preserves the same prediction for another job', () => {
+    const before = defaultProfile(), after = defaultProfile()
+    const otherJob = { ...prediction(), topic: '平台岗' }
+    const confirmation = { event: 'prediction_confirmed', role, prediction: point, date: recent() }
+    before.weak_points = [prediction(), otherJob]
+    after.weak_points = [
+      { point, topic: 'python', source: 'observed', first_seen: confirmation.date, history: [confirmation] },
+      otherJob,
+    ]
+
+    for (const merged of [mergeProfiles(before, after), mergeProfiles(after, before), mergeProfiles(after, after)]) {
+      expect(merged.weak_points).toHaveLength(2)
+      expect(merged.weak_points.find(item => item.source === 'predicted')).toMatchObject(otherJob)
+      const observed = merged.weak_points.find(item => item.source === 'observed')
+      expect(observed).toMatchObject({ point, topic: 'python', history: [confirmation] })
+    }
+
+    const legacy = defaultProfile()
+    legacy.weak_points = [{ point, topic: 'another-domain', source: 'session' }]
+    for (const merged of [mergeProfiles(after, legacy), mergeProfiles(legacy, after)]) {
+      expect(merged.weak_points).toHaveLength(3)
+      expect(merged.weak_points.find(item => item.source === 'predicted')).toMatchObject(otherJob)
+    }
+  })
+
+  test('a unique cross-topic observation suppresses a matching active prediction from another backup', () => {
+    const left = defaultProfile(), right = defaultProfile()
+    left.weak_points = [prediction()]
+    const observed = { point, topic: 'another-domain', source: 'session', sr: { last_score: 4 } }
+    right.weak_points = [observed]
+    for (const merged of [mergeProfiles(left, right), mergeProfiles(right, left)]) {
+      expect(merged.weak_points).toHaveLength(1)
+      expect(merged.weak_points[0]).toMatchObject(observed)
+    }
+    right.weak_points.push({ ...observed, topic: 'different-domain' })
+    expect(mergeProfiles(left, right).weak_points).toHaveLength(3)
+  })
+
+  test('a renewed prediction keeps its full 30 days across archive time zones', async () => {
+    const { service, repository, sessions, vectors } = await fixture([])
+    const expired = defaultProfile()
+    const earlier = '2025-01-01T10:00:00+08:00' // 02:00 UTC
+    const later = '2025-01-01T04:00:00.000Z'
+    expired.weak_points = [{
+      point, topic: role, source: 'predicted', first_seen: earlier, last_seen: earlier,
+      archived: true, archived_reason: 'predicted_expired', archived_at: '2025-01-31T02:00:00.000Z',
+    }]
+    try {
+      for (const seen of [
+        { first_seen: earlier, last_seen: later },
+        { first_seen: later },
+        { first_seen: later, last_seen: 'unknown' },
+      ]) {
+        const renewed = defaultProfile()
+        renewed.weak_points = [{ point, topic: role, source: 'predicted', archived: false, ...seen }]
+        for (const merged of [mergeProfiles(expired, renewed), mergeProfiles(renewed, expired)]) {
+          await repository.save('user-a', merged)
+          setSystemTime(new Date('2025-01-31T03:00:00.000Z'))
+          expect((await service.get(context)).weak_points).toMatchObject([{ point, last_seen: later, archived: false }])
+          setSystemTime(new Date('2025-01-31T04:00:00.000Z'))
+          expect((await service.get(context)).weak_points).toMatchObject([{
+            point, archived: true, archived_reason: 'predicted_expired', archived_at: '2025-01-31T04:00:00.000Z',
+          }])
+        }
+      }
+    } finally { setSystemTime(); sessions.close(); vectors.close() }
+  })
+
+  test.each([false, true])('merging a disproved prediction with a later backup (expired: %s) keeps it disproved', expired => {
+    const disproved = defaultProfile(), backup = defaultProfile()
+    disproved.weak_points = [{ ...prediction(), archived: true, archived_at: old, archived_reason: 'predicted_disproved' }]
+    const later = { ...prediction(), archived: expired, last_seen: recent() }
+    backup.weak_points = [expired ? { ...later, archived_at: recent(), archived_reason: 'predicted_expired' } : later]
+    for (const merged of [mergeProfiles(disproved, backup), mergeProfiles(backup, disproved)]) {
+      expect(merged.weak_points).toHaveLength(1)
+      expect(merged.weak_points[0]).toMatchObject({ source: 'predicted', archived: true, archived_reason: 'predicted_disproved' })
+    }
+  })
+
+  test('global summaries label active predictions separately while scoped summaries omit job predictions', async () => {
+    const { service, repository, sessions, vectors } = await fixture([])
+    const initial = defaultProfile()
+    initial.weak_points = [prediction(), { ...prediction(), point: '过期假设', last_seen: old }, { point: '历史观察', topic: role, source: 'session' }]
+    try {
+      await repository.save('user-a', initial)
+      const summary = await service.summary('user-a')
+      expect(summary).toContain('已知知识薄弱点：历史观察')
+      expect(summary.split('\n').find(line => line.includes('已知知识薄弱点'))).not.toContain(point)
+      expect(summary).toContain('待验证（JD 预测')
+      expect(summary).toContain(point)
+      expect(summary).not.toContain('过期假设')
+      expect(await service.summary('user-a', role)).not.toContain(point)
+      expect((await service.dueReviews(context)).map(item => item.point)).toEqual(['历史观察'])
+    } finally { sessions.close(); vectors.close() }
+  })
 })
 
 describe('SM-2 review chronology', () => {

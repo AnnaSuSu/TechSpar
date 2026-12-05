@@ -162,12 +162,16 @@ describe('resume interview state machine', () => {
     const states = new BunResumeInterviewStateRepository(path)
     states.initialize()
     const ai = new FakeAi(['欢迎，请做自我介绍。'])
-    const engine = new ResumeInterviewEngine(ai, states, profile)
+    const engine = new ResumeInterviewEngine(ai, states, {
+      ...profile,
+      async summary(_userId, _topic, _query, options) { return options?.includePredictions === false ? '已观察知识点' : '未经验证的预测' },
+    })
     const started = await engine.start(context, { sessionId: 'resume-1', targetRole: '后端开发工程师', jobDescription: '负责高并发 API，要求 PostgreSQL 和系统设计。', resumeContext: '做过订单服务' })
     await states.save('resume-1', 'user-a', started.state)
     const prompt = ai.calls[0]![0]!.content
     expect(prompt).toContain('后端开发工程师')
     expect(prompt).toContain('负责高并发 API')
+    expect(prompt).toContain('已观察知识点')
     expect(await states.load('resume-1', 'user-a')).toMatchObject({ target_role: '后端开发工程师', job_description: '负责高并发 API，要求 PostgreSQL 和系统设计。' })
     states.close()
   })

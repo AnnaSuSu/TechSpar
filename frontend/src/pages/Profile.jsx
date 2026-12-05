@@ -45,7 +45,10 @@ import {
   getLatestEntry,
   getRealTopicSet,
   getTrendDelta,
+  hasProfileTrainingData,
+  isActiveObservedWeakPoint,
   isKnowledgeAxis,
+  isObservedKnowledgePoint,
   sortByDateDesc,
 } from "./profile/derive";
 import { MODE_META, PERFORMANCE_DIMENSIONS } from "./profile/meta";
@@ -70,10 +73,8 @@ export default function Profile() {
         setCanonicalTopics(new Set(Object.keys(topics || {})));
         setLoadError(null);
         // 重置"自上次访问"基线。基线 30 分钟内不重置,短时间刷新/跳转回来时 delta 保持可见
-        const hasAnyData = (nextProfile?.stats?.total_sessions || 0) > 0
-          || (nextProfile?.weak_points || []).length > 0;
         const markerAt = Date.parse(nextProfile?.view_marker?.at || "") || 0;
-        if (hasAnyData && (!markerAt || Date.now() - markerAt > 30 * 60 * 1000)) {
+        if (hasProfileTrainingData(nextProfile) && (!markerAt || Date.now() - markerAt > 30 * 60 * 1000)) {
           markProfileViewed().catch(() => {});
         }
       })
@@ -130,14 +131,7 @@ export default function Profile() {
     );
   }
 
-  const hasData = profile && (
-    profile.stats?.total_sessions > 0 ||
-    profile.stats?.total_answers > 0 ||
-    (profile.weak_points || []).length > 0 ||
-    (profile.strong_points || []).length > 0
-  );
-
-  if (!hasData) {
+  if (!hasProfileTrainingData(profile)) {
     const startOptions = [
       {
         path: "/topic-drill",
@@ -211,13 +205,17 @@ export default function Profile() {
 
   const stats = profile.stats || {};
   const scoreHistory = stats.score_history || [];
-  // 知识轴: weak_points / strong_points 现在只承载知识类。
-  // 老数据里可能存在 axis=performance 的遗留条目,用 isKnowledgeAxis 过滤掉。
-  const weakActive = (profile.weak_points || []).filter(
-    (item) => !item.improved && !item.archived && isKnowledgeAxis(item)
+  const weakPoints = profile.weak_points || [];
+  const predictions = sortByDateDesc(
+    weakPoints.filter((item) => item.source === "predicted" && !item.archived && isKnowledgeAxis(item)),
+    "last_seen",
+    "first_seen"
+  );
+  const patterns = weakPoints.filter(
+    (item) => item.source === "consolidated" && !item.improved && !item.archived && isKnowledgeAxis(item)
   );
   const weakImproved = sortByDateDesc(
-    (profile.weak_points || []).filter((item) => item.improved && isKnowledgeAxis(item)),
+    weakPoints.filter((item) => item.improved && isObservedKnowledgePoint(item)),
     "improved_at",
     "last_seen"
   );
@@ -229,7 +227,7 @@ export default function Profile() {
   const masteryMap = profile.topic_mastery || {};
   const realTopicSet = getRealTopicSet(profile, scoreHistory, canonicalTopics);
 
-  const priorityWeaknesses = buildPriorityWeaknesses(weakActive, masteryMap);
+  const priorityWeaknesses = buildPriorityWeaknesses(weakPoints.filter(isActiveObservedWeakPoint), masteryMap);
 
   // 表现轴: 全部从 behavior_signals 派生,不再从 weak_points 派生
   const behaviorView = buildBehaviorSignals(profile);
@@ -488,13 +486,14 @@ export default function Profile() {
             <SectionHeader
               icon={<Clock3 size={18} />}
               title="知识证据"
-              caption="按弱点 / 强项 / 已改善分组的原始观察，可点击核对判断依据。"
             />
             <div className="mt-4">
               <EvidenceTable
                 weakItems={priorityWeaknesses}
                 strongItems={knowledgeStrong}
                 improvedItems={weakImproved}
+                predictedItems={predictions}
+                patternItems={patterns}
                 onPatternUpdated={handlePatternUpdated}
               />
             </div>

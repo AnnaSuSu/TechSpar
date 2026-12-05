@@ -293,6 +293,7 @@ describe('Copilot contracts over real Bun WebSockets', () => {
     disposers.push(() => repository.close())
     await repository.createPrep({ prepId: 'ready', userId: 'user-a', company: '', position: '', jdText: '合成JD' })
     await repository.completePrep('ready', 'user-a', {
+      profile: { weak_points: [{ point: 'TypeScript', source: 'session' }] },
       question_strategy_tree: { nodes: {
         tech: { topic: 'TypeScript', intent: 'technical', sample_questions: ['事件循环'], recommended_points: ['调用栈'], children: ['child'], risk_level: 'danger' },
         child: { topic: '任务队列', sample_questions: ['解释微任务'] },

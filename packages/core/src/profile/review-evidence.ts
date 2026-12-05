@@ -1,5 +1,6 @@
 import type { InterviewSession } from '../interview/model.ts'
 import type { CandidateProfile } from './model.ts'
+import { isObservedWeakPoint } from './predicted-weak-points.ts'
 
 export function linkedScoreSessions(...profiles: CandidateProfile[]): Set<string> {
   const sessions = new Set<string>()
@@ -11,9 +12,9 @@ export function linkedScoreSessions(...profiles: CandidateProfile[]): Set<string
     // negative, including fallback scores. An inferred legacy ID proves no link.
     if (!Array.isArray(profile.weak_points)) continue
     for (const point of profile.weak_points) {
-      if (point?.source === 'consolidated' || point?.axis === 'performance' || !Array.isArray(point?.history)) continue
+      if (!point || !isObservedWeakPoint(point) || !Array.isArray(point.history)) continue
       for (const entry of point.history) {
-        if (entry?.event === 'reviewed' && entry.sm2_legacy !== true &&
+        if (entry?.event === 'reviewed' && !entry.prediction_only && entry.sm2_legacy !== true &&
             entry.negative_evidence !== true && typeof entry.score === 'number' && entry.score >= 5 &&
             typeof entry.session_id === 'string' && entry.session_id) sessions.add(entry.session_id)
       }
@@ -47,6 +48,7 @@ type Signal = { kind: 'negative' | 'score' | 'neutral' | 'praise' | 'improved'; 
 const priority = { negative: 4, score: 3, neutral: 2, praise: 1, improved: 0 }
 
 function signalFrom(entry: Record<string, unknown>): Signal | undefined {
+  if (entry?.prediction_only) return
   const at = timestamp(entry?.date)
   if (!Number.isFinite(at)) return
   const id = typeof entry.session_id === 'string' && entry.session_id ? entry.session_id : undefined
@@ -78,7 +80,7 @@ type PraiseLinks = Map<string, Set<string>>
 function praiseLinks(entries: HistoryEntry[]): PraiseLinks {
   const links: PraiseLinks = new Map()
   for (const entry of entries) {
-    if ((entry?.event !== 'positive_evidence' && entry?.event !== 'praise_support') ||
+    if (entry?.prediction_only || (entry?.event !== 'positive_evidence' && entry?.event !== 'praise_support') ||
         typeof entry.session_id !== 'string' || !Array.isArray(entry.supported_by)) continue
     const prior = links.get(entry.session_id) ?? new Set<string>()
     for (const id of entry.supported_by) if (typeof id === 'string' && id !== entry.session_id) prior.add(id)
@@ -140,7 +142,7 @@ export function preserveLegacyImprovement(snapshot: Record<string, unknown>, ent
   const known = praiseLinks(history)
   for (const entry of history) {
     const id = entry?.session_id
-    if (entry?.event !== 'improved' || typeof id !== 'string' || known.has(id)) continue
+    if (entry?.event !== 'improved' || entry.prediction_only || typeof id !== 'string' || known.has(id)) continue
     const time = timestamp(entry.date)
     const before = history.map(signalFrom).filter((signal): signal is Signal => signal !== undefined && signal.at <= time)
     const reset = before.reduce((last, signal) => signal.kind === 'negative' ? Math.max(last, signal.at) : last, -Infinity)
@@ -192,7 +194,7 @@ export function reviewDecision(point: Record<string, unknown>, { linkedScoreSess
   const praise = afterReset.filter(signal => signal.kind === 'praise')
   const links = praiseLinks(point.history)
   if (freshPraiseId && !links.has(freshPraiseId)) {
-    const row = point.history.find(entry => entry?.event === 'positive_evidence' && entry.session_id === freshPraiseId)
+    const row = point.history.find(entry => entry?.event === 'positive_evidence' && !entry.prediction_only && entry.session_id === freshPraiseId)
     if (row) {
       const support = praise.some(signal => signal.id === freshPraiseId) ? priorPraiseHeads(praise, freshPraiseId, links) : []
       row.supported_by = support

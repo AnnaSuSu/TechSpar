@@ -78,7 +78,14 @@ describe('personal agent conversation', () => {
     const activePoints = Array.from({ length: 6 }, (_, index) => ({
       point: `活跃薄弱点 ${index + 1}`, topic: 'python', history: [{ evidence: 'RAW_WEAK_POINT_HISTORY' }],
     }))
+    const predictions = Array.from({ length: 15 }, (_, index) => ({
+      point: `岗位假设 ${index + 1}`, topic: '后端岗', source: 'predicted', last_seen: new Date().toISOString(), times_seen: 4,
+      history: [{ evidence: 'RAW_PREDICTION_HISTORY' }],
+    }))
     savedProfile.weak_points = [
+      { ...predictions[0]!, point: '已过期岗位假设', last_seen: '2020-01-01T00:00:00Z' },
+      { ...predictions[0]!, point: '已证伪岗位假设', archived: true, archived_reason: 'predicted_disproved' },
+      ...predictions,
       { point: '已归档的薄弱点', archived: true },
       { point: '已改善的薄弱点', improved: true },
       {
@@ -129,7 +136,7 @@ describe('personal agent conversation', () => {
         async get() { return savedProfile },
         async dueReviews() {
           return [{
-            point: '到期薄弱点', topic: 'python', source: 'predicted', sr: { next_review: '2026-11-24', ease_factor: 2.5 },
+            point: '到期薄弱点', topic: 'python', source: 'session', sr: { next_review: '2026-11-24', ease_factor: 2.5 },
             history: [{ evidence: 'RAW_DUE_REVIEW_HISTORY' }],
           }]
         },
@@ -155,8 +162,15 @@ describe('personal agent conversation', () => {
         { topic: 'networking' },
         { topic: 'operating_systems', score: 0 },
       ])
-      expect(profileText.length).toBeLessThan(1000)
-      expect(prompt).toContain('{"point":"到期薄弱点","topic":"python","source":"predicted","next_review":"2026-11-24"}')
+      const pending = projectedProfile.predicted_weak_points as { point: string; topic: string }[]
+      expect(pending.length).toBeGreaterThan(0)
+      expect(pending.length).toBeLessThan(predictions.length)
+      for (const point of pending) expect(predictions).toContainEqual(expect.objectContaining({ point: point.point, topic: point.topic }))
+      expect(profileText).not.toMatch(/已过期岗位假设|已证伪岗位假设/)
+      const { predicted_weak_points, ...originalContext } = projectedProfile
+      expect(JSON.stringify(originalContext).length).toBeLessThan(1000)
+      expect(JSON.stringify(predicted_weak_points).length).toBeLessThan(400)
+      expect(prompt).toContain('{"point":"到期薄弱点","topic":"python","next_review":"2026-11-24"}')
     } finally {
       repository.close()
     }

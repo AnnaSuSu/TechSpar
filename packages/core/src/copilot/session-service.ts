@@ -1,7 +1,7 @@
 import type { IdGenerator } from '../account/ports.ts'
 import type { RequestContext } from '../kernel/context.ts'
 import { AppError, AuthenticationError } from '../kernel/errors.ts'
-import type { CopilotConversationTurn, CopilotReviewStatus, CopilotReviewSubmission, CopilotSessionState, CopilotSessionSummary } from './model.ts'
+import { copilotPredictionRole, type CopilotConversationTurn, type CopilotReviewStatus, type CopilotReviewSubmission, type CopilotSessionState, type CopilotSessionSummary } from './model.ts'
 import type { CopilotRepository, CopilotReviewPort, CopilotSessionUseCases } from './ports.ts'
 
 export const COPILOT_TRANSCRIPT_LIMIT = 40_000
@@ -107,7 +107,8 @@ export class CopilotSessionService implements CopilotSessionUseCases {
       throw new AppError('复盘正在创建，请稍后重试', 409)
     }
     try {
-      await this.deps.reviews.analyzeConversation(context, { sessionId: reviewId, transcript: transcript.text, company: prep.company, position: prep.position, meta: { copilot_session_id: sessionId, prep_id: prep.prep_id } })
+      const position = copilotPredictionRole(prep.position, prep.result?.jd_analysis)
+      await this.deps.reviews.analyzeConversation(context, { sessionId: reviewId, transcript: transcript.text, company: prep.company, position, meta: { copilot_session_id: sessionId, prep_id: prep.prep_id } })
     } catch (error) {
       await this.deps.repository.unlinkReview(sessionId, user(context), reviewId)
       throw error

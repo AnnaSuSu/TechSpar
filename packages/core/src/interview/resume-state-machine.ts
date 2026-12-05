@@ -67,7 +67,7 @@ export class ResumeInterviewEngine {
       resume_context: state.resume_context,
       phase: state.phase,
       asked_questions: state.questions_asked.length ? state.questions_asked.map((value) => `- ${value}`).join('\n') : '无',
-      user_profile: await this.profile.summary(userId),
+      user_profile: await this.profile.summary(userId, undefined, undefined, { includePredictions: false }),
     })
   }
 

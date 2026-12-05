@@ -1,4 +1,5 @@
 import type { RequestContext } from '../kernel/context.ts'
+import { copilotProfileSnapshot, prepSnapshotForRead } from './profile-snapshot.ts'
 import { AppError, AuthenticationError } from '../kernel/errors.ts'
 import { parseJsonResponse } from '../kernel/json.ts'
 import { enumValue, finiteNumber, isRecord, record, requiredText, stringArray, StructuredOutputError } from '../kernel/structured-output.ts'
@@ -6,6 +7,7 @@ import { STRUCTURED_CHAT_OPTIONS } from '../provider/ports.ts'
 import { fill } from '../interview/prompts.ts'
 import type { TaskRecord } from '../interview/model.ts'
 import { INTERVIEW_PHASES } from '../interview/model.ts'
+import { copilotPredictionRole } from './model.ts'
 import type { CopilotDependencies, CopilotPrepUseCases, SearchResult } from './ports.ts'
 import { COPILOT_COMPANY_PROMPT, COPILOT_FIT_PROMPT, COPILOT_JD_PROMPT, COPILOT_RISK_PROMPT, COPILOT_STRATEGY_PROMPT } from './prompts.ts'
 
@@ -158,7 +160,10 @@ export class CopilotPrepService implements CopilotPrepUseCases {
     const prep = await this.deps.repository.getPrep(prepId, id(context))
     if (!prep) throw new AppError('Prep session not found', 404)
     const response: Record<string, unknown> = { status: prep.status, progress: prep.progress, error: prep.error, company: prep.company, position: prep.position }
-    if (prep.status === 'done' && prep.result) for (const key of ['company_report', 'jd_analysis', 'fit_report', 'risk_map', 'risk_summary', 'prep_hints']) response[key] = prep.result[key] ?? (key.endsWith('map') || key.endsWith('hints') ? [] : '')
+    if (prep.status === 'done' && prep.result) {
+      const result = prepSnapshotForRead(prep.result)
+      for (const key of ['company_report', 'jd_analysis', 'fit_report', 'risk_map', 'risk_summary', 'prep_hints']) response[key] = result[key] ?? (key.endsWith('map') || key.endsWith('hints') ? [] : '')
+    }
     return response
   }
 
@@ -169,7 +174,7 @@ export class CopilotPrepService implements CopilotPrepUseCases {
   async tree(context: RequestContext, prepId: string): Promise<Record<string, unknown>> {
     const prep = await this.deps.repository.getPrep(prepId, id(context))
     if (!prep || prep.status !== 'done' || !prep.result) throw new AppError('Prep not ready', 404)
-    return object(prep.result.question_strategy_tree)
+    return object(prepSnapshotForRead(prep.result).question_strategy_tree)
   }
 
   async delete(context: RequestContext, prepId: string): Promise<{ ok: true }> {
@@ -191,12 +196,13 @@ export class CopilotPrepService implements CopilotPrepUseCases {
     const context = newContext(task)
     try {
       await this.deps.repository.updatePrepProgress(prepId, task.user_id, '正在并行分析公司信息、岗位要求和简历匹配度...')
-      const [services, resumeText, profileSummary, profile] = await Promise.all([
+      const [services, resumeText, profileSummary, rawProfile] = await Promise.all([
         this.deps.settings.loadProvider(task.user_id).then((value) => value.services),
         this.deps.resume.text(context).catch(() => ''),
         this.deps.profile.summary(task.user_id),
         this.deps.profile.get ? this.deps.profile.get(context).catch((): Record<string, unknown> => ({})) : Promise.resolve<Record<string, unknown>>({}),
       ])
+      const profile = copilotProfileSnapshot(rawProfile)
       const company = (async () => {
         const results = await this.search(context, services.tavily_api_key, prep.company, prep.position)
         if (!results.length) return validateCompanyReport({ company_name: prep.company || '未知', main_business: '', interviewer_mindset: '', how_to_reference: '', tech_stack: [], interview_style: '无法获取（未配置搜索 API 或搜索无结果）', culture_notes: '', common_focus_areas: [], sources: [] })
@@ -217,7 +223,7 @@ export class CopilotPrepService implements CopilotPrepUseCases {
       const nodes = object(strategy.nodes)
       const riskNodes = Object.entries(nodes).flatMap(([nodeId, raw]) => { const node = object(raw); return ['danger', 'caution'].includes(String(node.risk_level)) ? [{ node_id: nodeId, topic: node.topic || '', risk_level: node.risk_level }] : [] })
       const riskText = riskNodes.length
-        ? await this.deps.ai.complete(context, [{ role: 'system', content: '你是风险评估引擎。只返回 JSON。' }, { role: 'user', content: fill(COPILOT_RISK_PROMPT, { weak_points: json(Array.isArray(profile.weak_points) ? profile.weak_points.slice(0, 10) : []), gaps: json(Array.isArray(fitReport.gaps) ? fitReport.gaps.slice(0, 10) : []), risk_nodes: json(riskNodes) }) }], STRUCTURED_CHAT_OPTIONS)
+        ? await this.deps.ai.complete(context, [{ role: 'system', content: '你是风险评估引擎。只返回 JSON。' }, { role: 'user', content: fill(COPILOT_RISK_PROMPT, { weak_points: json(profile.weak_points.slice(0, 10)), gaps: json(Array.isArray(fitReport.gaps) ? fitReport.gaps.slice(0, 10) : []), risk_nodes: json(riskNodes) }) }], STRUCTURED_CHAT_OPTIONS)
         : JSON.stringify({ risk_summary: '', risk_map: [], prep_hints: [] })
       const risk = parseValidated(riskText, (value) => validateRiskReport(value, new Set(Object.keys(nodes))))
       const companyReportText = json(companyReport)
@@ -225,7 +231,11 @@ export class CopilotPrepService implements CopilotPrepUseCases {
       if (context.signal.aborted) throw context.signal.reason || new Error('Task lease was lost')
       await this.deps.repository.completePrep(prepId, task.user_id, result)
       const predicted = Array.isArray(fitReport.gaps) ? fitReport.gaps.flatMap((raw) => { const gap = object(raw); return gap.risk === 'high' && typeof gap.point === 'string' ? [gap.point] : [] }) : []
-      if (!context.signal.aborted && predicted.length && this.deps.profile.addPredictedWeakPoints) { try { await this.deps.profile.addPredictedWeakPoints({ userId: task.user_id, topic: prep.position || '综合', points: predicted }) } catch { /* prep result remains usable */ } }
+      const role = copilotPredictionRole(prep.position, jdAnalysis)
+      if (!context.signal.aborted && role && predicted.length && this.deps.profile.addPredictedWeakPoints) {
+        try { await this.deps.profile.addPredictedWeakPoints({ userId: task.user_id, topic: role, points: predicted }) }
+        catch { /* prep result remains usable */ }
+      }
       return { prep_id: prepId, status: 'done' }
     } catch (error) {
       if (!context.signal.aborted) await this.deps.repository.failPrep(prepId, task.user_id, error instanceof Error ? error.message.slice(0, 500) : String(error).slice(0, 500))

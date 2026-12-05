@@ -22,6 +22,7 @@ import { HintChip, StepRow } from "@/components/WorkflowPrimitives";
 
 import SessionHistory from "./SessionHistory";
 import PrepResultCards from "./PrepResultCards";
+import { isActiveObservedWeakPoint } from "../profile/derive";
 import { PAGE_CLASS, formatFileSize } from "./shared";
 
 function MiniMetric({ label, value }) {
@@ -62,8 +63,9 @@ export default function DetailView({ prepId: initialPrepId, onBack, onStartInter
   const canSubmit = charCount >= 50 && !submitting && !prepId;
   const isRunning = status?.status === "running";
   const isDone = status?.status === "done";
-  const weakPointCount = profile?.weak_points?.length || 0;
+  const weakPointCount = (profile?.weak_points || []).filter(isActiveObservedWeakPoint).length;
   const topicCount = Object.keys(profile?.topic_mastery || {}).length;
+  const hasProfileContext = topicCount > 0 || weakPointCount > 0;
 
   useEffect(() => {
     getResumeStatus()
@@ -242,18 +244,18 @@ export default function DetailView({ prepId: initialPrepId, onBack, onStartInter
 
                   <div className="flex items-center justify-between px-3 py-2.5 rounded-xl hover:bg-black/[0.02] dark:hover:bg-white/[0.02] transition-colors">
                     <div className="flex items-center gap-3.5">
-                      <div className={cn("flex h-8 w-8 items-center justify-center rounded-lg", topicCount > 0 ? "bg-purple-500/10 text-purple-500" : "bg-dim/10 text-dim")}>
+                      <div className={cn("flex h-8 w-8 items-center justify-center rounded-lg", hasProfileContext ? "bg-purple-500/10 text-purple-500" : "bg-dim/10 text-dim")}>
                         <User size={16} />
                       </div>
                       <div className="flex flex-col gap-0.5">
                         <span className="text-[13px] font-semibold text-text">画像联动</span>
                         <span className="text-[12px] text-dim">
-                          {topicCount > 0 ? `引入 ${topicCount} 个领域数据及 ${weakPointCount} 个弱点标记` : "暂无画像数据，完成模拟后累积"}
+                          {hasProfileContext ? `引入 ${topicCount} 个领域数据及 ${weakPointCount} 个弱点标记` : "暂无画像数据，完成模拟后累积"}
                         </span>
                       </div>
                     </div>
-                    <Badge variant={topicCount > 0 ? "purple" : "secondary"} className="h-6 rounded-md px-2 text-[10px] uppercase font-bold tracking-wider shadow-sm">
-                      {loadingProfile ? "Loading" : topicCount > 0 ? "Active" : "Disabled"}
+                    <Badge variant={hasProfileContext ? "purple" : "secondary"} className="h-6 rounded-md px-2 text-[10px] uppercase font-bold tracking-wider shadow-sm">
+                      {loadingProfile ? "Loading" : hasProfileContext ? "Active" : "Disabled"}
                     </Badge>
                   </div>
                 </div>
@@ -373,7 +375,7 @@ export default function DetailView({ prepId: initialPrepId, onBack, onStartInter
                   <InfoRow label="公司" value={company.trim() || "未填写"} />
                   <InfoRow label="岗位" value={position.trim() || "未填写"} />
                   <InfoRow label="简历" value={resumeReady ? resumeFile.filename : "未检测到"} />
-                  <InfoRow label="画像" value={topicCount > 0 ? `${topicCount} 领域 / ${weakPointCount} 弱点` : "暂无"} />
+                  <InfoRow label="画像" value={hasProfileContext ? `${topicCount} 领域 / ${weakPointCount} 弱点` : "暂无"} />
                 </div>
               </CardContent>
             </Card>

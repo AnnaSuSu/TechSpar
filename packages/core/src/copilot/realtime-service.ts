@@ -8,6 +8,7 @@ import type { CopilotClientMessage, CopilotConversationTurn, CopilotServerEvent,
 import type { CopilotDependencies, CopilotRealtimeConnection, CopilotRealtimeUseCases, RealtimeAsrSession } from './ports.ts'
 import { COPILOT_ADVICE_PROMPT, COPILOT_HR_PROFILE_PROMPT, COPILOT_MONITOR_PROMPT } from './prompts.ts'
 import { StrategyNavigator } from './strategy.ts'
+import { prepSnapshotForRead } from './profile-snapshot.ts'
 
 function object(value: unknown): Record<string, unknown> { return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {} }
 function items(value: unknown): Array<Record<string, unknown>> { return Array.isArray(value) ? value.map(object) : [] }
@@ -82,7 +83,7 @@ class RealtimeConnection implements CopilotRealtimeConnection {
     await this.stopAsr()
     const record = await this.deps.repository.getPrep(prepId, this.userId())
     if (!record || record.status !== 'done' || !record.result) throw new AppError('Prep session not ready', 400)
-    this.prep = record.result
+    this.prep = prepSnapshotForRead(record.result)
     this.navigator = new StrategyNavigator(object(this.prep.question_strategy_tree))
     await this.emit({ type: 'progress', message: '正在预计算策略树 embedding...' })
     await this.navigator.prepare(this.context, this.deps.embeddings)
@@ -164,7 +165,7 @@ class RealtimeConnection implements CopilotRealtimeConnection {
     const hint = items(this.prep.prep_hints).find((item) => item.node_id === matched.nodeId)
     await this.emit({ type: 'copilot_update', intent: matched.intent, tree_position: matched.nodeId || null, topic: String(node?.topic || ''), confidence: matched.confidence, recommended_points: strings(node?.recommended_points), children, prep_hint: hint ? { safe_talking_points: strings(hint.safe_talking_points), redirect_suggestion: String(hint.redirect_suggestion || '') } : null })
     const riskLevel = String(node?.risk_level || 'safe')
-    const riskAlert = riskLevel === 'danger' ? String(hint?.redirect_suggestion || `注意：'${node?.topic || ''}' 是你的薄弱领域，建议简述核心概念后引导到实际项目经验`) : riskLevel === 'caution' ? `提示：'${node?.topic || ''}' 需要注意，确保回答有条理` : ''
+    const riskAlert = riskLevel === 'danger' ? String(hint?.redirect_suggestion || `备面提示：回答“${node?.topic || ''}”时，建议简述核心概念，并结合实际项目经验`) : riskLevel === 'caution' ? `提示：'${node?.topic || ''}' 需要注意，确保回答有条理` : ''
     if (riskAlert) await this.emit({ type: 'risk_alert', message: riskAlert, node_id: matched.nodeId || null })
     const turnCount = this.state.turn_count; const snapshot = [...this.state.conversation]
     if (turnCount >= 3 && turnCount % 3 === 0) void this.hrProfile(snapshot)
