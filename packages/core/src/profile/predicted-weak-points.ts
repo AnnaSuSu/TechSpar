@@ -21,8 +21,16 @@ export function isActiveObservedWeakPoint(point: WeakPoint): boolean {
   return isObservedWeakPoint(point) && !point.archived && !point.improved
 }
 
+export function predictionLastSeen(point: { last_seen?: unknown; first_seen?: unknown }): { date: string; time: number } | undefined {
+  for (const date of [point.last_seen, point.first_seen]) {
+    if (typeof date !== 'string') continue
+    const time = Date.parse(date)
+    if (Number.isFinite(time)) return { date, time }
+  }
+}
+
 function predictionExpiry(point: WeakPoint): number {
-  return Date.parse(point.last_seen || point.first_seen || '') + PREDICTION_TTL_MS
+  return (predictionLastSeen(point)?.time ?? NaN) + PREDICTION_TTL_MS
 }
 
 export function isActivePrediction(point: WeakPoint, now = Date.now()): boolean {

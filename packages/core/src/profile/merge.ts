@@ -1,5 +1,5 @@
 import type { CandidateProfile } from './model.ts'
-import { isObservedWeakPoint, normalizePointText, PREDICTION_CONFIRMED, PREDICTION_DISPROVED, PREDICTION_EXPIRED, predictionHistory, predictionKey } from './predicted-weak-points.ts'
+import { isObservedWeakPoint, normalizePointText, PREDICTION_CONFIRMED, PREDICTION_DISPROVED, PREDICTION_EXPIRED, predictionHistory, predictionKey, predictionLastSeen } from './predicted-weak-points.ts'
 import { correctUnsupportedPraise, linkedScoreSessions, mergeReviewImprovement } from './review-evidence.ts'
 import { attributeLegacyReviews, legacyReviewSnapshot, legacySessionByDay, replayReviewSchedule } from './spaced-repetition.ts'
 
@@ -63,14 +63,19 @@ type ReviewSources = {
 
 function mergePredictionArchiveState(merged: Record<string, unknown>, local: Record<string, unknown>, archive: Record<string, unknown>): void {
   const pair = [local, archive]
+  // ISO strings with different offsets do not sort in chronological order.
+  const snapshots = pair.map(point => ({ point, seen: predictionLastSeen(point) }))
+  const latest = snapshots.flatMap(({ seen }) => seen ? [seen] : [])
+    .sort((a, b) => b.time - a.time || a.date.localeCompare(b.date))[0]
+  if (latest) merged.last_seen = latest.date
+
   const disproved = pair.filter(point => point.archived && point.archived_reason === PREDICTION_DISPROVED)
     .sort((a, b) => archiveStateTime(b) - archiveStateTime(a))[0]
   if (disproved) {
     Object.assign(merged, { archived: true, archived_at: disproved.archived_at, archived_reason: PREDICTION_DISPROVED })
   } else if (merged.archived_reason === PREDICTION_EXPIRED) {
-    const expired = pair.find(point => point.archived && point.archived_reason === PREDICTION_EXPIRED)
-    const renewed = pair.find(point => !point.archived && Date.parse(String(point.last_seen)) > Date.parse(String(expired?.last_seen)))
-    if (renewed) {
+    const expired = snapshots.find(({ point }) => point.archived && point.archived_reason === PREDICTION_EXPIRED)?.seen
+    if (expired && snapshots.some(({ point, seen }) => !point.archived && seen && seen.time > expired.time)) {
       merged.archived = false
       delete merged.archived_at
       delete merged.archived_reason

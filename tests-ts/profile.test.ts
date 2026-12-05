@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from 'bun:test'
+import { afterEach, describe, expect, setSystemTime, test } from 'bun:test'
 import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -1454,6 +1454,36 @@ describe('JD prediction lifecycle', () => {
     }
     right.weak_points.push({ ...observed, topic: 'different-domain' })
     expect(mergeProfiles(left, right).weak_points).toHaveLength(3)
+  })
+
+  test('a renewed prediction keeps its full 30 days across archive time zones', async () => {
+    const { service, repository, sessions, vectors } = await fixture([])
+    const expired = defaultProfile()
+    const earlier = '2025-01-01T10:00:00+08:00' // 02:00 UTC
+    const later = '2025-01-01T04:00:00.000Z'
+    expired.weak_points = [{
+      point, topic: role, source: 'predicted', first_seen: earlier, last_seen: earlier,
+      archived: true, archived_reason: 'predicted_expired', archived_at: '2025-01-31T02:00:00.000Z',
+    }]
+    try {
+      for (const seen of [
+        { first_seen: earlier, last_seen: later },
+        { first_seen: later },
+        { first_seen: later, last_seen: 'unknown' },
+      ]) {
+        const renewed = defaultProfile()
+        renewed.weak_points = [{ point, topic: role, source: 'predicted', archived: false, ...seen }]
+        for (const merged of [mergeProfiles(expired, renewed), mergeProfiles(renewed, expired)]) {
+          await repository.save('user-a', merged)
+          setSystemTime(new Date('2025-01-31T03:00:00.000Z'))
+          expect((await service.get(context)).weak_points).toMatchObject([{ point, last_seen: later, archived: false }])
+          setSystemTime(new Date('2025-01-31T04:00:00.000Z'))
+          expect((await service.get(context)).weak_points).toMatchObject([{
+            point, archived: true, archived_reason: 'predicted_expired', archived_at: '2025-01-31T04:00:00.000Z',
+          }])
+        }
+      }
+    } finally { setSystemTime(); sessions.close(); vectors.close() }
   })
 
   test.each([false, true])('merging a disproved prediction with a later backup (expired: %s) keeps it disproved', expired => {
