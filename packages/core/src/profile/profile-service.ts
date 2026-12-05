@@ -905,17 +905,29 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
       const knowledgePoints = () => profile.weak_points.filter(point => isObservedWeakPoint(point) && (!fixedTopic || point.topic === fixedTopic || owners.get(text(point.topic)) === fixedTopic))
       const resumeRole = input.session.mode === 'resume' ? text(input.session.meta.target_role) : ''
       const role = resumeRole || text(input.session.meta.position)
-      const predictions = new Set(profile.weak_points.filter(point => point.source === 'predicted' && point.axis !== 'performance'))
-      function matchPrediction(query: string, candidates: WeakPoint[], threshold: number): WeakPoint | undefined {
-        const exact = candidates.filter(point => normalized(point.point) === normalized(query))
-        const matches = (exact.length ? exact : candidates)
-          .map(point => ({ point, similarity: exact.length ? 1 : cosine(vectors.get(query), vectors.get(point.point)) }))
-          .filter(match => match.similarity >= threshold)
-        const forRole = role ? matches.filter(({ point }) => predictionKey(point.topic, '') === predictionKey(role, '')) : []
-        const [best, next] = (forRole.length ? forRole : matches).sort((left, right) => right.similarity - left.similarity)
-        // A role is optional in training. Leave ambiguous matches pending
-        // until a later review supplies enough information.
-        return best && (!next || best.similarity - next.similarity > 1e-6) ? best.point : undefined
+      // Promotion changes the stored topic. Keep the original names and role
+      // groups for the entire review, including repeated extractions and scores.
+      const predictions = profile.weak_points.filter(point => point.source === 'predicted' && point.axis !== 'performance').map(storedName)
+      const predictionGroups = role && role !== '综合' ? [
+        predictions.filter(({ target }) => predictionKey(target.topic, '') === predictionKey(role, '')),
+        predictions.filter(({ target }) => !text(target.topic) || text(target.topic) === '综合'),
+      ] : [predictions]
+      const confirmedPredictions = new Map<WeakPoint, WeakPoint>()
+      function confirmedTarget(prediction: WeakPoint | undefined, hints: string[]): WeakPoint | undefined {
+        const target = prediction && confirmedPredictions.get(prediction)
+        if (!target || fixedTopic) return target
+        const domain = owners.get(text(target.topic))
+        return domain && hints.some(hint => owners.has(hint) && owners.get(hint) !== domain) ? undefined : target
+      }
+      function matchPrediction(query: string, threshold: number): ReviewCandidate | undefined {
+        for (const group of predictionGroups) {
+          const exact = group.filter(candidate => normalized(candidate.text) === normalized(query))
+          if (exact.length) return exact.length === 1 ? exact[0] : undefined
+          const [best, next] = group.map(candidate => ({ candidate, similarity: cosine(vectors.get(query), vectors.get(candidate.text)) }))
+            .filter(match => match.similarity >= threshold)
+            .sort((left, right) => right.similarity - left.similarity)
+          if (best) return !next || best.similarity - next.similarity > 1e-6 ? best.candidate : undefined
+        }
       }
       const extractedNames: ReviewCandidate[] = []
       const promoted = new Set<WeakPoint>()
@@ -925,14 +937,17 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
         const topic = fixedTopic || owners.get(extractedTopic) || extractedTopic
         let target = matchPoint(point, [extractedTopic], knowledgePoints().map(storedName), WEAK_POINT_SIMILARITY)
         if (target === null) continue
-        const prediction = matchPrediction(point, [...predictions], WEAK_POINT_SIMILARITY)
-        if (prediction) {
+        const match = matchPrediction(point, WEAK_POINT_SIMILARITY)
+        target ??= confirmedTarget(match?.target, [extractedTopic])
+        if (match && !confirmedPredictions.has(match.target)) {
+          const prediction = match.target
           if (!target) {
             target = prediction
             promoted.add(target)
           }
           confirmPrediction(target, prediction, topic, now)
-          predictions.delete(prediction)
+          confirmedPredictions.set(prediction, target)
+          extractedNames.push({ text: match.text, target })
           if (target !== prediction) profile.weak_points = profile.weak_points.filter(item => item !== prediction)
         }
         if (!target) {
@@ -948,17 +963,19 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
       const candidates = knowledgePoints()
       const scoreTargets = new Set([...candidates, ...evidence.keys()])
       const scoreCandidates = [...scoreTargets].map(storedName).concat(extractedNames)
-      const predictionCandidates = [...predictions]
       const predictionScores = new Map<WeakPoint, ScoredObservation>()
       for (const observation of observations) {
-        const target = matchPoint(observation.text, observation.domains, scoreCandidates, REVIEW_SIMILARITY)
+        const prediction = matchPrediction(observation.text, REVIEW_SIMILARITY)?.target
+        let target = matchPoint(observation.text, observation.domains, scoreCandidates, REVIEW_SIMILARITY)
+        if (target === undefined) target = confirmedTarget(prediction, observation.domains)
         if (target) {
           const current = evidenceFor(target)
           current.scored = decisiveScore(current.scored, observation)
         }
         // An older profile can still hold a separate job prediction for the same observed fact.
-        const prediction = matchPrediction(observation.text, predictionCandidates, REVIEW_SIMILARITY)
-        if (prediction) predictionScores.set(prediction, decisiveScore(predictionScores.get(prediction), observation))
+        if (prediction && !confirmedPredictions.has(prediction)) {
+          predictionScores.set(prediction, decisiveScore(predictionScores.get(prediction), observation))
+        }
       }
 
       const unscoredCandidates = scoredSessions.has(input.session.session_id) ? [] : candidates.filter(point => !point.archived).map(storedName)

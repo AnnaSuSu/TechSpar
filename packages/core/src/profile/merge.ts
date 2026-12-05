@@ -88,14 +88,23 @@ function combineObservedAndPredicted(points: Record<string, unknown>[]): Record<
   }
   for (const point of points) {
     if (!isObservedWeakPoint(point) || typeof point.point !== 'string') continue
-    addOwner(owners, predictionKey(point.topic, point.point), point)
-    if (!point.archived) addOwner(activeNames, normalizePointText(point.point), point)
-    if (Array.isArray(point.history)) {
-      for (const entry of point.history) {
-        // A promotion can move the point from the job name to a knowledge domain.
-        if (entry?.event === PREDICTION_CONFIRMED && typeof entry.prediction === 'string') addOwner(owners, predictionKey(entry.role, entry.prediction), point)
-      }
+    let hasConfirmedRole = false
+    for (const entry of Array.isArray(point.history) ? point.history : []) {
+      if (entry?.event !== PREDICTION_CONFIRMED || typeof entry.prediction !== 'string') continue
+      addOwner(owners, predictionKey(entry.role, entry.prediction), point)
+      if (typeof entry.role === 'string' && entry.role.trim()) hasConfirmedRole = true
     }
+    // A confirmed observation belongs to the recorded job predictions. Only
+    // observations without that history need the legacy topic and text match.
+    const name = normalizePointText(point.point)
+    if (hasConfirmedRole) {
+      // Another observation with this name cannot make the job-independent
+      // fallback unambiguous merely because the confirmed record was skipped.
+      if (!point.archived) activeNames.set(name, null)
+      continue
+    }
+    addOwner(owners, predictionKey(point.topic, point.point), point)
+    if (!point.archived) addOwner(activeNames, name, point)
   }
   return points.filter(point => {
     if (point.source !== 'predicted' || typeof point.point !== 'string') return true

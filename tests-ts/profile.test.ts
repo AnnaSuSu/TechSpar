@@ -1261,6 +1261,33 @@ describe('JD prediction lifecycle', () => {
     } finally { sessions.close(); vectors.close() }
   })
 
+  test('repeated evidence stays with the confirmed role across extraction and scoring', async () => {
+    const weak = { point, topic: 'python' }
+    const extractions = [[weak], [weak, weak]]
+    const replies = extractions.map(weak_points => JSON.stringify({ session_summary: '复盘', weak_points, strong_points: [], behavior_signals: [] }))
+    const { service, repository, sessions, vectors } = await fixture(replies)
+    const initial = defaultProfile()
+    // The other job matches the extraction verbatim; the actual job uses a synonym.
+    const otherJob = { ...prediction(), topic: '平台岗' }
+    initial.weak_points = [otherJob, { ...prediction(), point: '全局解释器锁机制' }]
+    try {
+      for (const weakPoints of extractions) {
+        await repository.save('user-a', initial)
+        await service.afterReview({ userId: 'user-a', session: reviewedSession({
+          session_id: `recording-${weakPoints.length}`, mode: 'recording', topic: null, meta: { position: role, recording_mode: 'dual' },
+          questions: [{ id: 1, question: point }], scores: [{ question_id: 1, score: 9 }], overall: { avg_score: 6 },
+        }) })
+        const points = (await repository.load('user-a')).weak_points
+        expect(points).toHaveLength(2)
+        expect(points.find(item => item.source === 'predicted')).toEqual(otherJob)
+        const confirmed = points.find(item => item.source === 'observed')!
+        expect(confirmed).toMatchObject({ topic: 'python', improved: false, times_seen: 1, sr: { last_score: 9 } })
+        expect((confirmed.history as Record<string, unknown>[]).filter(entry => entry.event === 'prediction_confirmed'))
+          .toEqual([expect.objectContaining({ role })])
+      }
+    } finally { sessions.close(); vectors.close() }
+  })
+
   test.each([
     { scores: [4, 9], reason: undefined }, { scores: [9, 4], reason: undefined },
     { scores: [7], reason: undefined }, { scores: [7, 8], reason: 'predicted_disproved' },
@@ -1388,6 +1415,31 @@ describe('JD prediction lifecycle', () => {
       expect(merged.source).not.toBe('predicted')
       expect(merged.sr).toMatchObject({ last_score: 3 })
       expect(merged.archived).toBeFalsy()
+    }
+  })
+
+  test('merging a confirmed prediction preserves the same prediction for another job', () => {
+    const before = defaultProfile(), after = defaultProfile()
+    const otherJob = { ...prediction(), topic: '平台岗' }
+    const confirmation = { event: 'prediction_confirmed', role, prediction: point, date: recent() }
+    before.weak_points = [prediction(), otherJob]
+    after.weak_points = [
+      { point, topic: 'python', source: 'observed', first_seen: confirmation.date, history: [confirmation] },
+      otherJob,
+    ]
+
+    for (const merged of [mergeProfiles(before, after), mergeProfiles(after, before), mergeProfiles(after, after)]) {
+      expect(merged.weak_points).toHaveLength(2)
+      expect(merged.weak_points.find(item => item.source === 'predicted')).toMatchObject(otherJob)
+      const observed = merged.weak_points.find(item => item.source === 'observed')
+      expect(observed).toMatchObject({ point, topic: 'python', history: [confirmation] })
+    }
+
+    const legacy = defaultProfile()
+    legacy.weak_points = [{ point, topic: 'another-domain', source: 'session' }]
+    for (const merged of [mergeProfiles(after, legacy), mergeProfiles(legacy, after)]) {
+      expect(merged.weak_points).toHaveLength(3)
+      expect(merged.weak_points.find(item => item.source === 'predicted')).toMatchObject(otherJob)
     }
   })
 

@@ -1,5 +1,5 @@
 import type { RequestContext } from '../kernel/context.ts'
-import { copilotProfileSnapshot } from './profile-snapshot.ts'
+import { copilotProfileSnapshot, prepSnapshotForRead } from './profile-snapshot.ts'
 import { AppError, AuthenticationError } from '../kernel/errors.ts'
 import { parseJsonResponse } from '../kernel/json.ts'
 import { enumValue, finiteNumber, isRecord, record, requiredText, stringArray, StructuredOutputError } from '../kernel/structured-output.ts'
@@ -160,7 +160,10 @@ export class CopilotPrepService implements CopilotPrepUseCases {
     const prep = await this.deps.repository.getPrep(prepId, id(context))
     if (!prep) throw new AppError('Prep session not found', 404)
     const response: Record<string, unknown> = { status: prep.status, progress: prep.progress, error: prep.error, company: prep.company, position: prep.position }
-    if (prep.status === 'done' && prep.result) for (const key of ['company_report', 'jd_analysis', 'fit_report', 'risk_map', 'risk_summary', 'prep_hints']) response[key] = prep.result[key] ?? (key.endsWith('map') || key.endsWith('hints') ? [] : '')
+    if (prep.status === 'done' && prep.result) {
+      const result = prepSnapshotForRead(prep.result)
+      for (const key of ['company_report', 'jd_analysis', 'fit_report', 'risk_map', 'risk_summary', 'prep_hints']) response[key] = result[key] ?? (key.endsWith('map') || key.endsWith('hints') ? [] : '')
+    }
     return response
   }
 
@@ -171,7 +174,7 @@ export class CopilotPrepService implements CopilotPrepUseCases {
   async tree(context: RequestContext, prepId: string): Promise<Record<string, unknown>> {
     const prep = await this.deps.repository.getPrep(prepId, id(context))
     if (!prep || prep.status !== 'done' || !prep.result) throw new AppError('Prep not ready', 404)
-    return object(prep.result.question_strategy_tree)
+    return object(prepSnapshotForRead(prep.result).question_strategy_tree)
   }
 
   async delete(context: RequestContext, prepId: string): Promise<{ ok: true }> {

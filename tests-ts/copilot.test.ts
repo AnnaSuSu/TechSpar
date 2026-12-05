@@ -229,6 +229,55 @@ describe('Copilot preparation', () => {
 })
 
 describe('Copilot realtime', () => {
+  test('prep details, strategy navigation and live advice use the same evidence when reopening a saved prep', async () => {
+    const repository = new BunCopilotRepository(await databasePath()); repository.initialize()
+    const deps = dependencies(repository, { async enqueue(input) { return queued(input) }, async get() { return undefined } })
+    const prep = new CopilotPrepService(deps)
+    const advice = spyOn(deps.ai, 'stream')
+    const jdAnalysis = { role_title: '后端工程师' }
+    const fitReport = { gaps: [{ point: '岗位要求熟悉事件循环', risk: 'high' }] }
+    const question = '请解释事件循环'
+    try {
+      for (const contaminated of [true, false]) {
+        const id = contaminated ? 'mixed-profile' : 'observed-profile'
+        const assertion = contaminated ? '事件循环是你已经证实的薄弱点' : '结合项目说明调用栈'
+        const node = { id: 'runtime', intent: 'technical', topic: '事件循环', risk_level: 'danger', sample_questions: [question], children: [], recommended_points: [assertion], trigger_condition: assertion }
+        const tree = { root_nodes: ['runtime'], nodes: { runtime: node } }
+        const riskMap = [{ node_id: 'runtime', risk_level: 'danger', reason: assertion, avoidance_strategy: assertion }]
+        const hints = [{ node_id: 'runtime', must_know: [assertion], safe_talking_points: [assertion], redirect_suggestion: assertion }]
+        await repository.createPrep({ prepId: id, userId: 'user-a', company: '', position: '', jdText: 'JD' })
+        await repository.completePrep(id, 'user-a', {
+          profile: { weak_points: [{ point: '事件循环', source: contaminated ? 'predicted' : 'observed' }] },
+          jd_analysis: jdAnalysis, fit_report: fitReport, question_strategy_tree: tree,
+          risk_map: riskMap, risk_summary: assertion, prep_hints: hints,
+        })
+        const details = await prep.get(context, id)
+        const strategy = await prep.tree(context, id)
+        expect(details).toMatchObject({ jd_analysis: jdAnalysis, fit_report: fitReport })
+        expect(strategy).toMatchObject({ root_nodes: tree.root_nodes, nodes: { runtime: { sample_questions: [question], children: [] } } })
+        const events: CopilotServerEvent[] = []
+        const connection = new CopilotRealtimeService(deps).connect(context, id, async event => { events.push(event) })
+        try {
+          await connection.handle({ type: 'start', prep_id: id })
+          await connection.handle({ type: 'manual', text: question })
+          const update = events.find(event => event.type === 'copilot_update')
+          const prompt = advice.mock.calls.at(-1)?.[1][1]?.content
+          expect(update?.tree_position).toBe('runtime')
+          expect(prompt).toContain(question)
+          if (contaminated) {
+            for (const result of [details, strategy, events]) expect(JSON.stringify(result)).not.toContain(assertion)
+            expect(prompt).not.toContain(assertion)
+          } else {
+            expect(details).toMatchObject({ risk_summary: assertion, risk_map: riskMap, prep_hints: hints })
+            expect(strategy).toEqual(tree)
+            expect(update?.recommended_points).toEqual([assertion])
+            expect(prompt).toContain(assertion)
+          }
+        } finally { await connection.close() }
+      }
+    } finally { repository.close() }
+  })
+
   test('replaces risk hints derived from a mixed legacy profile in both realtime events', async () => {
     const repository = new BunCopilotRepository(await databasePath()); repository.initialize()
     const deps = dependencies(repository, { async enqueue(input) { return queued(input) }, async get() { return undefined } })
