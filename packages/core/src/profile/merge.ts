@@ -1,4 +1,6 @@
 import type { CandidateProfile } from './model.ts'
+import { mergeReviewImprovement } from './review-evidence.ts'
+import { replayReviewSchedule } from './spaced-repetition.ts'
 
 function clone<T>(value: T): T { return structuredClone(value) }
 function canonical(value: unknown): string {
@@ -59,7 +61,13 @@ function mergeFacts(local: unknown, archive: unknown, includeSource: boolean): A
   for (const item of (Array.isArray(archive) ? archive : [])) {
     if (!item || typeof item !== 'object' || Array.isArray(item)) continue
     const source = item as Record<string, unknown>; const marker = key(source); const position = index.get(marker)
-    if (position === undefined) { index.set(marker, output.length); output.push(clone(source)) } else output[position] = mergeFact(output[position]!, source)
+    if (position === undefined) { index.set(marker, output.length); output.push(clone(source)); continue }
+    const merged = mergeFact(output[position]!, source)
+    if (includeSource && merged.source !== 'consolidated' && merged.axis !== 'performance') {
+      replayReviewSchedule(merged, [output[position]!, source])
+      mergeReviewImprovement(merged, output[position]!, source)
+    }
+    output[position] = merged
   }
   return output
 }
