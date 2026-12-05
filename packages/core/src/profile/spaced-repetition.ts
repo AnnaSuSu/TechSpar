@@ -85,13 +85,54 @@ export function legacySessionByDay(profile: CandidateProfile): (date: string) =>
   return date => complete ? dates.get(date.slice(0, 10)) ?? only : only
 }
 
-export function legacyReviewSnapshot(point: State, sessionByDay: (date: string) => string | undefined): State {
-  if (!Array.isArray(point.history) || !point.history.some(entry => entry?.event === 'reviewed' && entry.sm2 !== true)) return point
+export function attributeLegacyReviews(point: State, sessionByDay: (date: string) => string | undefined): State {
+  if (point.source === 'consolidated' || point.axis === 'performance' || !Array.isArray(point.history)
+    || !point.history.some(entry => entry?.event === 'reviewed' && entry.sm2 !== true)) return point
+  // The old writer reused one timestamp for the review and its transitions.
+  // A day alone cannot tie an independent improvement to a specific review.
+  const reviewsAt = new Map<string, string | undefined>()
+  for (const entry of point.history) {
+    if (entry?.event !== 'reviewed' || entry.sm2 === true || typeof entry.date !== 'string' || !entry.date.includes('T')) continue
+    const owner = sessionByDay(entry.date)
+    const id = !entry.session_id || entry.session_id === owner ? owner : undefined
+    if (!reviewsAt.has(entry.date)) reviewsAt.set(entry.date, id)
+    else if (reviewsAt.get(entry.date) !== id) reviewsAt.set(entry.date, undefined)
+  }
   const history = point.history.map(entry => {
-    if (entry?.event !== 'reviewed' || entry.session_id || typeof entry.date !== 'string') return entry
+    if (!entry || entry.session_id || typeof entry.date !== 'string') return entry
+    if (entry.event === 'improved') {
+      const id = reviewsAt.get(entry.date)
+      return id ? { ...entry, session_id: id } : entry
+    }
+    if (entry.event !== 'reviewed') return entry
     const id = sessionByDay(entry.date)
     return id ? { ...entry, session_id: id, sm2_legacy: true } : entry
   })
+  return { ...point, history }
+}
+
+export function legacyReviewSnapshot(point: State, peer: State, sessionByDay: (date: string) => string | undefined): State {
+  if (!Array.isArray(point.history)) return point
+  let history = point.history
+  // A previous import could retain the transition while replacing its review's
+  // original timestamp. Recover its ID only from the same identifiable event
+  // in the other archive and an actual scored session in this source.
+  if (Array.isArray(peer.history) && history.some(entry => entry?.event === 'improved' && !entry.session_id)) {
+    const scored = new Set(history.filter(tracked).map(entry => entry.session_id))
+    const claims = new Map<string, string | undefined>()
+    const key = (entry: State) => JSON.stringify([entry.date, entry.evidence])
+    for (const entry of peer.history) {
+      if (entry?.event !== 'improved' || typeof entry.session_id !== 'string' || typeof entry.evidence !== 'string' || !entry.evidence) continue
+      const match = key(entry)
+      if (!claims.has(match)) claims.set(match, entry.session_id)
+      else if (claims.get(match) !== entry.session_id) claims.set(match, undefined)
+    }
+    history = history.map(entry => {
+      if (entry?.event !== 'improved' || entry.session_id || typeof entry.date !== 'string' || !entry.date.includes('T')) return entry
+      const id = claims.get(key(entry))
+      return id && scored.has(id) && sessionByDay(entry.date) === id ? { ...entry, session_id: id } : entry
+    })
+  }
   const scores = history.filter(entry => entry?.event === 'reviewed' && entry.sm2 !== true).map(entry => ({ ...entry, sm2: true }))
   if (!scores.length || !scores.every(tracked) || new Set(scores.map(entry => entry.session_id)).size !== scores.length) return { ...point, history }
   const rebuilt = scores.sort(compare).reduce((state, entry) => sm2Update(state, entry.score, new Date(entry.date)), {} as State)

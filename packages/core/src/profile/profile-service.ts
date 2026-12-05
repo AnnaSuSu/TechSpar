@@ -10,7 +10,7 @@ import { fill } from '../interview/prompts.ts'
 import { defaultProfile, type CandidateProfile, type PendingProfileMemory, type ProfileViewMarker, type RetrospectiveResult, type WeakPoint } from './model.ts'
 import { salience } from './prompt-profile.ts'
 import { decisiveScore, replayReviewSchedule } from './spaced-repetition.ts'
-import { correctUnsupportedPraise, preserveLegacyImprovement, reviewDecision, reviewEvidenceDate } from './review-evidence.ts'
+import { correctUnsupportedPraise, linkedScoreSessions, preserveLegacyImprovement, reviewDecision, reviewEvidenceDate } from './review-evidence.ts'
 import type { ProfileDependencies, ProfileMemorySearchResult, ProfileUseCases } from './ports.ts'
 
 export { sm2Update } from './spaced-repetition.ts'
@@ -349,7 +349,7 @@ type ReviewEvidence = {
   strength?: string
 }
 
-function applyReviewEvidence(point: WeakPoint, { extracted, scored, strength }: ReviewEvidence, sessionId: string, date: string, now: string): void {
+function applyReviewEvidence(point: WeakPoint, { extracted, scored, strength }: ReviewEvidence, sessionId: string, date: string, now: string, scoredSessions: ReadonlySet<string>): void {
   const entries = history(point)
   if (entries.some(entry => entry?.session_id === sessionId)) return
   preserveLegacyImprovement(point, entries)
@@ -368,13 +368,13 @@ function applyReviewEvidence(point: WeakPoint, { extracted, scored, strength }: 
     entries.push({ date, event: 'reviewed', session_id: sessionId, score: review.score, evidence, sm2: true, ...(negative && { negative_evidence: true }) })
     replayReviewSchedule(point)
     if (!negative && review.score < 8) {
-      correctUnsupportedPraise(point)
+      correctUnsupportedPraise(point, scoredSessions)
       return
     }
   } else if (strength) {
     entries.push({ date, event: 'positive_evidence', session_id: sessionId, evidence: strength })
   }
-  const decision = reviewDecision(point, !review && strength ? sessionId : undefined)
+  const decision = reviewDecision(point, { linkedScoreSessions: scoredSessions, freshPraiseId: !review && strength ? sessionId : undefined })
   if (!decision) return
   if (decision.kind === 'neutral') {
     point.improved = false
@@ -584,7 +584,7 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
   async get(context: RequestContext): Promise<CandidateProfile> {
     const userId = id(context)
     const profile = await this.profile(userId)
-    const { _pending_memory: _, ...publicProfile } = profile
+    const { _pending_memory: _, _linked_score_sessions: _scored, ...publicProfile } = profile
     return { ...publicProfile, due_reviews: (await this.dueReviews(context)).map((point) => ({ point: point.point, topic: point.topic, next_review: object(point.sr).next_review })) }
   }
 
@@ -840,6 +840,9 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
       prepare(profile)
       const now = new Date().toISOString()
       const evidenceDate = reviewEvidenceDate(input.session, now)
+      const scoredSessions = linkedScoreSessions(profile)
+      if (observations.length) scoredSessions.add(input.session.session_id)
+      if (scoredSessions.size) profile._linked_score_sessions = [...scoredSessions]
       const evidence = new Map<WeakPoint, ReviewEvidence>()
       function evidenceFor(point: WeakPoint): ReviewEvidence {
         const current = evidence.get(point) ?? {}
@@ -881,7 +884,7 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
         current.scored = decisiveScore(current.scored, observation)
       }
 
-      const unscoredCandidates = observations.length ? [] : candidates.filter(point => !point.archived && point.source !== 'predicted').map(storedName)
+      const unscoredCandidates = scoredSessions.has(input.session.session_id) ? [] : candidates.filter(point => !point.archived && point.source !== 'predicted').map(storedName)
       for (const item of strong) {
         const point = text(item.point); const topic = text(item.topic) || input.session.topic || ''
         const target = matchPoint(point, [topic], unscoredCandidates, REVIEW_SIMILARITY)
@@ -889,7 +892,7 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
         const strongMatch = bestTextMatch(point, profile.strong_points.map((value) => value.point), vectors, 0.8)
         if (strongMatch === undefined) profile.strong_points.push({ ...item, point, topic, first_seen: now })
       }
-      for (const [point, collected] of evidence) applyReviewEvidence(point, collected, input.session.session_id, evidenceDate, now)
+      for (const [point, collected] of evidence) applyReviewEvidence(point, collected, input.session.session_id, evidenceDate, now, scoredSessions)
 
       applyBehaviorOps(profile, Array.isArray(extraction!.behavior_signals) ? extraction!.behavior_signals : [], input.session.session_id, now)
       updateMastery(profile, input.session, extraction!, now)

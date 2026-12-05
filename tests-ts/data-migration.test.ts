@@ -191,6 +191,35 @@ describe('personal archive migration', () => {
     expect((await target.profiles.load('target')).stats).toMatchObject({ copilot_sessions: 2, total_sessions: 5 })
   })
 
+  test('re-exported personal archives retain linked scores even when the scored question matched no weak point', async () => {
+    const source = service(await root())
+    const intermediate = service(await root())
+    const target = service(await root())
+    const scored = defaultProfile()
+    scored._linked_score_sessions = ['solo']
+    await source.profiles.save('user-a', scored)
+    const options = { dbStrategy: 'skip' as const, overwriteFiles: false }
+    const user = context('user-a')
+    const first = await source.value.exportPersonal(user, false)
+    await intermediate.value.importPersonal(user, first.filename, first.bytes, options)
+    const exported = await intermediate.value.exportPersonal(user, false)
+
+    const older = defaultProfile()
+    older.weak_points.push({ point: '事务边界', improved: true, improved_at: '2026-08-02', history: [
+      { date: '2026-08-01', session_id: 'prior', event: 'positive_evidence' },
+      { date: '2026-08-02', session_id: 'solo', event: 'positive_evidence' },
+      { date: '2026-08-02', session_id: 'solo', event: 'improved' },
+    ] })
+    await target.profiles.save('user-a', older)
+    await target.value.importPersonal(user, exported.filename, exported.bytes, options)
+    const app = boundaryApp({ profile: new ProfileService({ repository: target.profiles } as unknown as ProfileDependencies) })
+    const response = await app.request('/api/profile', { headers: jsonHeaders })
+    expect(response.status).toBe(200)
+    const visible = await response.json()
+    expect(visible).toMatchObject({ weak_points: [{ point: '事务边界', improved: false }] })
+    expect(visible).not.toHaveProperty('_linked_score_sessions')
+  })
+
   test('keeps legacy unscored weak points readable after importing a personal backup', async () => {
     const base = await root(); const target = service(base)
     const profile = defaultProfile()
