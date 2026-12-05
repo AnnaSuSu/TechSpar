@@ -277,21 +277,16 @@ function matchesExistingPattern(pattern: WeakPoint, statement: string, support: 
   return previous.size === support.size && [...previous].every(text => support.has(text))
 }
 
-function markImproved(point: WeakPoint, now: string, evidence: string): void {
+function markImproved(point: WeakPoint, now: string, evidence: string, sessionId: string): void {
   if (point.improved) return
   point.improved = true; point.improved_at = now
-  history(point).push({ date: now, event: 'improved', ...(evidence ? { evidence } : {}) })
+  history(point).push({ date: now, event: 'improved', session_id: sessionId, evidence })
 }
 
-function markRegressed(point: WeakPoint, now: string, evidence: string): void {
+function markRegressed(point: WeakPoint, now: string, evidence: string, sessionId: string): void {
   if (!point.improved) return
   point.improved = false
-  history(point).push({ date: now, event: 'regressed', ...(evidence ? { evidence } : {}) })
-}
-
-function reviewWeakPoint(point: WeakPoint, score: number, now: string, evidence: string): void {
-  point.sr = sm2Update(object(point.sr), score, new Date(now))
-  history(point).push({ date: now, event: 'reviewed', score, ...(evidence ? { evidence } : {}) })
+  history(point).push({ date: now, event: 'regressed', session_id: sessionId, evidence })
 }
 
 function behaviorSummary(profile: CandidateProfile): string {
@@ -333,11 +328,18 @@ type ScoredObservation = { text: string; score: number; evidence: string }
 
 function scoredObservations(session: InterviewSession): ScoredObservation[] {
   const questions = new Map(session.questions.map((question) => [String(question.id), question]))
+  const topics = new Map<string, string>()
+  if (session.mode === 'recording' && Array.isArray(session.overall?.topics_covered)) {
+    for (const raw of session.overall.topics_covered) {
+      const item = object(raw)
+      if (item.id != null && text(item.topic)) topics.set(String(item.id), text(item.topic))
+    }
+  }
   return session.scores.flatMap((raw) => {
     const score = number(raw.score); if (score === undefined) return []
     const question = questions.get(String(raw.question_id))
     const weak = typeof raw.weak_point === 'string' ? raw.weak_point : text(object(raw.weak_point).point)
-    const point = text(weak) || text(question?.focus_area) || text(question?.question)
+    const point = text(weak) || text(question?.focus_area) || text(question?.question) || topics.get(String(raw.question_id))
     if (!point) return []
     return [{ text: point, score, evidence: `${question?.question || point} (${score}/10)` }]
   })
@@ -346,6 +348,67 @@ function scoredObservations(session: InterviewSession): ScoredObservation[] {
 function scoreForText(point: string, observations: readonly ScoredObservation[], vectors: Map<string, Float32Array>, fallback: number): number {
   const match = bestTextMatch(point, observations.map((item) => item.text), vectors, REVIEW_SIMILARITY)
   return match === undefined ? fallback : observations[match]!.score
+}
+
+// Archive imports can append older events and contain different copies of the
+// same session. Count each session once, including those before the last reset.
+function hasTwoPositiveSessions(entries: Array<Record<string, unknown>>): boolean {
+  const evidence = entries.filter(entry => entry?.event === 'positive_evidence' || entry?.event === 'regressed'
+    || (entry?.event === 'reviewed' && (entry.negative_evidence === true || (typeof entry.score === 'number' && entry.score < 5))))
+    .filter(entry => Number.isFinite(Date.parse(text(entry.date))))
+    .sort((a, b) => Date.parse(text(a.date)) - Date.parse(text(b.date)))
+  const seen = new Set<string>()
+  const resets = new Set<string>()
+  let positives = 0
+  for (const entry of evidence) {
+    const sessionId = text(entry.session_id)
+    if (entry.event !== 'positive_evidence') {
+      if (sessionId && resets.has(sessionId)) continue
+      positives = 0
+      resets.add(sessionId)
+    } else if (sessionId && !seen.has(sessionId)) {
+      positives++
+    }
+    if (sessionId) seen.add(sessionId)
+  }
+  return positives >= 2
+}
+
+type ReviewEvidence = {
+  extracted?: { evidence: string; score: number }
+  scored?: ScoredObservation
+  strength?: string
+}
+
+// Keep the lowest failing score if present, otherwise the highest score.
+function decisiveScore(current: ScoredObservation | undefined, next: ScoredObservation): ScoredObservation {
+  if (!current) return next
+  if (current.score === next.score) return current.evidence <= next.evidence ? current : next
+  if (current.score < 5 || next.score < 5) return next.score < current.score ? next : current
+  return next.score > current.score ? next : current
+}
+
+function applyReviewEvidence(point: WeakPoint, { extracted, scored, strength }: ReviewEvidence, sessionId: string, now: string): void {
+  const entries = history(point)
+  if (entries.some(entry => entry?.session_id === sessionId)) return
+
+  const review = scored ?? extracted
+  if (review) {
+    const negative = Boolean(extracted) || review.score < 5
+    const evidence = extracted?.evidence ?? review.evidence
+    if (negative) {
+      if (extracted && point.archived) unarchive(point, now)
+      point.last_seen = now
+      point.times_seen = Number(point.times_seen ?? 1) + 1
+      markRegressed(point, now, evidence, sessionId)
+    }
+    point.sr = sm2Update(object(point.sr), review.score, new Date(now))
+    entries.push({ date: now, event: 'reviewed', session_id: sessionId, score: review.score, evidence, ...(negative && { negative_evidence: true }) })
+    if (!negative && review.score >= 8) markImproved(point, now, evidence, sessionId)
+  } else if (strength) {
+    entries.push({ date: now, event: 'positive_evidence', session_id: sessionId, evidence: strength })
+    if (hasTwoPositiveSessions(entries)) markImproved(point, now, strength, sessionId)
+  }
 }
 
 function applyBehaviorOps(profile: CandidateProfile, rawOps: unknown[], sessionId: string, now: string): void {
@@ -735,7 +798,6 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
     }
     await assertContextActive(context)
     if (!extraction) throw new Error('画像提取失败')
-    const now = new Date().toISOString()
     const weak = (Array.isArray(extraction.weak_points) ? extraction.weak_points : []).map(object).filter((item) => text(item.point))
     const strong = (Array.isArray(extraction.strong_points) ? extraction.strong_points : []).map(object).filter((item) => text(item.point))
     const observations = scoredObservations(input.session)
@@ -750,47 +812,43 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
       await assertContextActive(context)
       // The initial load happens before LLM/embedding I/O; recheck under the repository lock.
       const existing = object(object(profile.session_extractions)[input.session.session_id])
-      if (Object.hasOwn(object(profile.session_extractions), input.session.session_id)) return { extraction: existing, pending: profile._pending_memory?.[input.session.session_id], fresh: false }
+      if (Object.hasOwn(object(profile.session_extractions), input.session.session_id)) return { extraction: existing, pending: profile._pending_memory?.[input.session.session_id] }
       prepare(profile)
-      const reviewed = new Set<WeakPoint>()
+      const now = new Date().toISOString()
+      const evidence = new Map<WeakPoint, ReviewEvidence>()
+      function evidenceFor(point: WeakPoint): ReviewEvidence {
+        const current = evidence.get(point) ?? {}
+        evidence.set(point, current)
+        return current
+      }
       for (const item of weak) {
         const point = text(item.point); const topic = text(item.topic) || input.session.topic || ''
         const candidates = profile.weak_points.filter((value) => value.source !== 'consolidated' && value.axis !== 'performance')
         const match = bestTextMatch(point, candidates.map((value) => value.point), vectors, WEAK_POINT_SIMILARITY)
-        const score = number(item.score) ?? scoreForText(point, observations, vectors, overallScore)
-        if (match !== undefined) {
-          const existing = candidates[match]!
-          if (existing.archived) unarchive(existing, now)
-          markRegressed(existing, now, point)
-          existing.last_seen = now; existing.times_seen = Number(existing.times_seen || 1) + 1
-          reviewWeakPoint(existing, score, now, point); reviewed.add(existing)
-        } else {
-          const created: WeakPoint = { ...item, point, topic, source: text(item.source) || 'observed', first_seen: now, last_seen: now, times_seen: 1, improved: false, sr: sm2Update({}, score, new Date(now)), history: [{ date: now, event: 'reviewed', score, evidence: point }] }
-          profile.weak_points.push(created); reviewed.add(created)
-        }
+        const target: WeakPoint = match === undefined
+          ? { ...item, point, topic, source: text(item.source) || 'observed', first_seen: now, times_seen: 0, improved: false, sr: {}, history: [] }
+          : candidates[match]!
+        if (match === undefined) profile.weak_points.push(target)
+        evidenceFor(target).extracted = { evidence: point, score: number(item.score) ?? scoreForText(point, observations, vectors, overallScore) }
       }
 
+      const candidates = profile.weak_points.filter(point => point.source !== 'consolidated' && point.axis !== 'performance' && (!input.session.topic || point.topic === input.session.topic))
       for (const observation of observations) {
-        const candidates = profile.weak_points.filter((point) => point.source !== 'consolidated' && point.axis !== 'performance' && (!input.session.topic || point.topic === input.session.topic))
         const match = bestTextMatch(observation.text, candidates.map((point) => point.point), vectors, REVIEW_SIMILARITY)
         if (match === undefined) continue
-        const point = candidates[match]!
-        if (!reviewed.has(point)) {
-          if (observation.score < 5) { markRegressed(point, now, observation.evidence); point.last_seen = now; point.times_seen = Number(point.times_seen || 1) + 1 }
-          reviewWeakPoint(point, observation.score, now, observation.evidence); reviewed.add(point)
-        }
-        if (observation.score >= 8) markImproved(point, now, observation.evidence)
-        else if (observation.score < 5) markRegressed(point, now, observation.evidence)
+        const current = evidenceFor(candidates[match]!)
+        current.scored = decisiveScore(current.scored, observation)
       }
 
+      const unscoredCandidates = observations.length ? [] : candidates.filter(point => !point.archived && point.source !== 'predicted')
       for (const item of strong) {
         const point = text(item.point); const topic = text(item.topic) || input.session.topic || ''
-        const candidates = profile.weak_points.filter((value) => value.source !== 'consolidated' && !value.archived && (!topic || value.topic === topic))
-        const weakMatch = bestTextMatch(point, candidates.map((value) => value.point), vectors, REVIEW_SIMILARITY)
-        if (weakMatch !== undefined) markImproved(candidates[weakMatch]!, now, point)
+        const weakMatch = bestTextMatch(point, unscoredCandidates.map(value => value.point), vectors, REVIEW_SIMILARITY)
+        if (weakMatch !== undefined) evidenceFor(unscoredCandidates[weakMatch]!).strength = point
         const strongMatch = bestTextMatch(point, profile.strong_points.map((value) => value.point), vectors, 0.8)
         if (strongMatch === undefined) profile.strong_points.push({ ...item, point, topic, first_seen: now })
       }
+      for (const [point, collected] of evidence) applyReviewEvidence(point, collected, input.session.session_id, now)
 
       applyBehaviorOps(profile, Array.isArray(extraction!.behavior_signals) ? extraction!.behavior_signals : [], input.session.session_id, now)
       updateMastery(profile, input.session, extraction!, now)
@@ -803,11 +861,11 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
       profile._pending_memory[input.session.session_id] = pending
       trimExtractions(profile)
       profile.updated_at = now
-      return { extraction: extraction!, pending, fresh: true }
+      return { extraction: extraction!, pending, appliedAt: now }
     })
 
     await this.projectSessionMemory(input.userId, input.session.session_id, applied.pending, context)
-    if (applied.fresh) await this.consolidate(input.userId, now, context)
+    if (applied.appliedAt) await this.consolidate(input.userId, applied.appliedAt, context)
     return applied.extraction
   }
 }

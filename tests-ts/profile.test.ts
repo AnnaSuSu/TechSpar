@@ -112,6 +112,175 @@ describe('spaced repetition', () => {
   })
 })
 
+describe('weak-point improvement evidence', () => {
+  const weakness = { point: 'GIL 机制', topic: 'python', source: 'session', improved: false }
+  const praise = { point: 'GIL 解释清楚', topic: '综合' }
+  function extraction(strongPoints: typeof praise[] = [], weakPoints: typeof praise[] = []) {
+    return JSON.stringify({ session_summary: '本次复盘', weak_points: weakPoints, strong_points: strongPoints, behavior_signals: [] })
+  }
+  function resume(sessionId: string) {
+    return reviewedSession({ session_id: sessionId, mode: 'resume', topic: null, questions: [], scores: [] })
+  }
+  function pointHistory(point: CandidateProfile['weak_points'][number]) {
+    return (point.history ?? []) as Array<Record<string, unknown>>
+  }
+
+  for (const { scores, extracted } of [
+    { scores: [4, 9], extracted: false }, { scores: [9, 4], extracted: false },
+    { scores: [4, 9], extracted: true }, { scores: [9, 4], extracted: true },
+    { scores: [9], extracted: true },
+  ]) test(`negative evidence wins once: scores ${scores}, extracted ${extracted}`, async () => {
+    const { service, repository, sessions, vectors } = await fixture([extraction([praise], extracted ? [weakness] : [])])
+    const initial = defaultProfile()
+    initial.weak_points = [{ ...weakness, improved: true }]
+    try {
+      await repository.save('user-a', initial)
+      await service.afterReview({ userId: 'user-a', session: reviewedSession({
+        questions: scores.map((_, id) => ({ id, question: '解释 GIL' })),
+        scores: scores.map((score, id) => ({ question_id: id, score })),
+      }) })
+      const [point] = (await repository.load('user-a')).weak_points
+      expect(point!.improved).toBeFalse()
+      expect(point!.sr?.last_score).toBe(Math.min(...scores))
+      const transitions = pointHistory(point!).map(item => item.event).filter(event => event === 'improved' || event === 'regressed')
+      expect(transitions).toEqual(['regressed'])
+      expect(pointHistory(point!).filter(item => item.event === 'positive_evidence')).toBeEmpty()
+      expect(pointHistory(point!)).toContainEqual(expect.objectContaining({ session_id: 'session-1' }))
+    } finally { sessions.close(); vectors.close() }
+  })
+
+  test('only two distinct unscored sessions improve a knowledge point, regardless of extraction topic', async () => {
+    const drillPraise = { ...praise, topic: 'python' }
+    const { service, repository, sessions, vectors } = await fixture([
+      extraction([drillPraise]), extraction([drillPraise]), extraction([praise, praise]), extraction([praise]),
+    ])
+    const initial = defaultProfile()
+    initial.weak_points = [{ ...weakness, axis: 'performance' }, weakness]
+    try {
+      await repository.save('user-a', initial)
+      await service.afterReview({ userId: 'user-a', session: reviewedSession({ scores: [{ question_id: 1, score: 7 }] }) })
+      // Even an 8 cannot improve GIL when the only scored question concerns another skill.
+      await service.afterReview({ userId: 'user-a', session: reviewedSession({
+        session_id: 'different-skill', questions: [{ id: 1, question: '解释事务' }], scores: [{ question_id: 1, score: 8 }],
+      }) })
+      const first = resume('resume-one')
+      await service.afterReview({ userId: 'user-a', session: first })
+      await service.afterReview({ userId: 'user-a', session: first })
+      const [performance, knowledge] = (await repository.load('user-a')).weak_points
+      expect(knowledge).toMatchObject({ improved: false, sr: { last_score: 7 } })
+      expect(pointHistory(knowledge!).filter(item => item.event === 'positive_evidence')).toEqual([
+        expect.objectContaining({ session_id: first.session_id }),
+      ])
+      expect(pointHistory(performance!)).toBeEmpty()
+
+      // Old solo recordings kept topic scores without their associated text.
+      await service.afterReview({ userId: 'user-a', session: reviewedSession({
+        session_id: 'legacy-solo', mode: 'recording', topic: null, meta: { recording_mode: 'solo' },
+        questions: [], scores: [{ question_id: 1, score: 4 }], overall: { avg_score: 4 },
+      }) })
+      const points = (await repository.load('user-a')).weak_points
+      expect(points.map(point => point.improved)).toEqual([false, true])
+      expect(pointHistory(points[1]!).filter(item => item.event === 'positive_evidence').map(item => item.session_id))
+        .toEqual(['resume-one', 'legacy-solo'])
+    } finally { sessions.close(); vectors.close() }
+  })
+
+  for (const negative of ['low score', 'extracted weakness']) test(`${negative} clears earlier positives even on a pending point after archive merge`, async () => {
+    const { service, repository, sessions, vectors } = await fixture([
+      extraction([praise], negative === 'extracted weakness' ? [weakness] : []),
+      extraction([praise]), extraction([praise]),
+    ])
+    const initial = defaultProfile()
+    initial.weak_points = [weakness]
+    try {
+      await repository.save('user-a', initial)
+      const session = negative === 'low score' ? reviewedSession({ scores: [{ question_id: 1, score: 4 }] }) : resume('negative')
+      await service.afterReview({ userId: 'user-a', session })
+      const older = defaultProfile()
+      older.weak_points = [{ ...weakness, history: [{ date: '2020-01-01T00:00:00Z', event: 'positive_evidence', session_id: 'old-resume' }] }]
+      await repository.save('user-a', mergeProfiles(await repository.load('user-a'), older))
+
+      await service.afterReview({ userId: 'user-a', session: resume('after-negative-1') })
+      expect((await repository.load('user-a')).weak_points[0]?.improved).toBeFalse()
+      await service.afterReview({ userId: 'user-a', session: resume('after-negative-2') })
+      expect((await repository.load('user-a')).weak_points[0]?.improved).toBeTrue()
+    } finally { sessions.close(); vectors.close() }
+  })
+
+  test('restored evidence only counts when a new unscored session supports that same point', async () => {
+    const { service, repository, sessions, vectors } = await fixture([extraction([praise]), extraction(), extraction([praise])])
+    const initial = defaultProfile()
+    initial.weak_points = [{ ...weakness, history: [
+      { date: '2020-03-01T00:00:00Z', event: 'positive_evidence', session_id: 'restored-a' },
+      { date: '2020-03-02T00:00:00Z', event: 'positive_evidence', session_id: 'restored-b' },
+    ] }]
+    try {
+      await repository.save('user-a', initial)
+      // Profiles can retain per-point history after the extraction cache has been trimmed.
+      await service.afterReview({ userId: 'user-a', session: resume('restored-a') })
+      await service.afterReview({ userId: 'user-a', session: resume('unrelated') })
+      const [point] = (await repository.load('user-a')).weak_points
+      expect(point!.improved).toBeFalse()
+      expect(pointHistory(point!).filter(item => item.event === 'positive_evidence')).toHaveLength(2)
+      await service.afterReview({ userId: 'user-a', session: resume('new-evidence') })
+      expect((await repository.load('user-a')).weak_points[0]?.improved).toBeTrue()
+    } finally { sessions.close(); vectors.close() }
+  })
+
+  test('a second archive copy of one negative session cannot reset the count twice', async () => {
+    const { service, repository, sessions, vectors } = await fixture([extraction([praise])])
+    const local = defaultProfile()
+    const archive = defaultProfile()
+    const negative = { event: 'reviewed', session_id: 'low-score', score: 4, negative_evidence: true }
+    local.weak_points = [{ ...weakness, history: [
+      { ...negative, date: '2020-03-01T00:00:00Z' },
+      { event: 'positive_evidence', session_id: 'resume-one', date: '2020-03-02T00:00:00Z' },
+    ] }]
+    archive.weak_points = [{ ...weakness, history: [{ ...negative, date: '2020-03-03T00:00:00Z' }] }]
+    try {
+      await repository.save('user-a', mergeProfiles(local, archive))
+      await service.afterReview({ userId: 'user-a', session: resume('resume-two') })
+      expect((await repository.load('user-a')).weak_points[0]?.improved).toBeTrue()
+    } finally { sessions.close(); vectors.close() }
+  })
+
+  for (const legacy of [{ event: 'regressed' }, { event: 'reviewed', score: 4 }]) test(`legacy ${legacy.event} and conflicting imported evidence reset positives`, async () => {
+    const { service, repository, sessions, vectors } = await fixture([extraction([praise]), extraction([praise])])
+    const initial = defaultProfile()
+    initial.weak_points = [{ ...weakness, history: [
+      { event: 'reviewed', session_id: 'conflict', date: '2020-03-01T00:00:00Z', negative_evidence: true },
+      { event: 'positive_evidence', session_id: 'old-positive', date: '2020-03-02T00:00:00Z' },
+      { ...legacy, date: '2020-03-03T00:00:00Z' },
+      { event: 'positive_evidence', session_id: 'conflict', date: '2020-03-04T00:00:00Z' },
+    ] }]
+    try {
+      await repository.save('user-a', initial)
+      await service.afterReview({ userId: 'user-a', session: resume('first-new-positive') })
+      expect((await repository.load('user-a')).weak_points[0]?.improved).toBeFalse()
+      await service.afterReview({ userId: 'user-a', session: resume('second-new-positive') })
+      expect((await repository.load('user-a')).weak_points[0]?.improved).toBeTrue()
+    } finally { sessions.close(); vectors.close() }
+  })
+
+  test('solo recordings match topic IDs for individual improvement and SM-2 scores', async () => {
+    const transaction = { point: '事务边界', topic: 'database' }
+    const { service, repository, sessions, vectors } = await fixture([extraction([], [transaction])])
+    const initial = defaultProfile()
+    initial.weak_points = [weakness, { ...transaction, improved: true }]
+    try {
+      await repository.save('user-a', initial)
+      await service.afterReview({ userId: 'user-a', session: reviewedSession({
+        mode: 'recording', topic: null, questions: [], meta: { recording_mode: 'solo' },
+        scores: [{ question_id: 'tx', score: 3 }, { question_id: 21, score: 8 }],
+        overall: { avg_score: 5.5, topics_covered: [{ id: 21, topic: weakness.point, score: 8 }, { id: 'tx', topic: transaction.point, score: 3 }] },
+      }) })
+      const [gil, tx] = (await repository.load('user-a')).weak_points
+      expect(gil).toMatchObject({ improved: true, sr: { last_score: 8, repetitions: 1 } })
+      expect(tx).toMatchObject({ improved: false, sr: { last_score: 3, repetitions: 0 } })
+    } finally { sessions.close(); vectors.close() }
+  })
+})
+
 describe('long-term profile loop', () => {
   for (const pattern of [
     { supporting_wp_indices: [0, 9] }, { supporting_wp_indices: [0, 0] },
