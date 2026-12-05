@@ -83,7 +83,17 @@ class RealtimeConnection implements CopilotRealtimeConnection {
     await this.stopAsr()
     const record = await this.deps.repository.getPrep(prepId, this.userId())
     if (!record || record.status !== 'done' || !record.result) throw new AppError('Prep session not ready', 400)
-    this.prep = { ...record.result, profile: copilotProfileSnapshot(record.result.profile) }
+    const rawProfile = object(record.result.profile)
+    const profile = copilotProfileSnapshot(rawProfile)
+    // Old risk hints were generated from the entire snapshot. Their free text
+    // cannot be attributed to an observed weakness once an input is excluded.
+    const canUseHints = Array.isArray(rawProfile.weak_points) && rawProfile.weak_points.length === profile.weak_points.length
+    const hints = canUseHints ? record.result.prep_hints : items(record.result.prep_hints).map(hint => ({
+      node_id: hint.node_id,
+      safe_talking_points: [],
+      redirect_suggestion: '可以先解释核心概念，再结合实际项目经验作答。',
+    }))
+    this.prep = { ...record.result, profile, prep_hints: hints }
     this.navigator = new StrategyNavigator(object(this.prep.question_strategy_tree))
     await this.emit({ type: 'progress', message: '正在预计算策略树 embedding...' })
     await this.navigator.prepare(this.context, this.deps.embeddings)

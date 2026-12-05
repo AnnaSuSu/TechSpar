@@ -369,11 +369,14 @@ describe('weak-point improvement evidence', () => {
       expect(stored).toHaveLength(initial.weak_points.length)
       const changed = stored.filter(p => pointHistory(p).length)
       if (scenario === 'two jobs') expect(changed).toBeEmpty()
-      else {
+      else if (scenario === 'in-domain observed') {
+        expect(changed).toHaveLength(2)
+        expect(changed).toContainEqual(expect.objectContaining({ topic: 'postgres', source: 'session', improved: true }))
+        expect(changed).toContainEqual(expect.objectContaining({ topic: '开发工程师', source: 'predicted', archived_reason: 'predicted_disproved' }))
+      } else {
         expect(changed).toHaveLength(1)
         if (scenario === 'weak') expect(changed[0]).toMatchObject({ topic: 'postgres', improved: false, source: 'observed', times_seen: 1 })
         if (scenario === 'score') expect(changed[0]).toMatchObject({ topic: '开发工程师', source: 'predicted', archived_reason: 'predicted_disproved' })
-        if (scenario === 'in-domain observed') expect(changed[0]).toMatchObject({ topic: 'postgres', source: 'session', improved: true })
       }
     } finally { sessions.close(); vectors.close() }
   })
@@ -1212,6 +1215,51 @@ describe('JD prediction lifecycle', () => {
     strong_points: [{ point, topic: 'python' }], behavior_signals: [],
   })
   const prediction = () => ({ point, topic: role, source: 'predicted', first_seen: old, last_seen: recent(), times_seen: 3, improved: false })
+
+  test('drill scores review both a legacy observation and its matching job prediction', async () => {
+    const { service, repository, sessions, vectors } = await fixture([extraction(), extraction()])
+    const initial = defaultProfile()
+    initial.weak_points = [{ point, topic: 'python', source: 'session', improved: false }, prediction()]
+    try {
+      await repository.save('user-a', initial)
+      for (const { sessionId, date, scores, decisive, disproved } of [
+        { sessionId: 'conflicting-scores', date: '2026-11-04T12:00:00Z', scores: [4, 9], decisive: 4, disproved: false },
+        { sessionId: 'high-score', date: '2026-11-05T12:00:00Z', scores: [9], decisive: 9, disproved: true },
+      ]) {
+        await service.afterReview({ userId: 'user-a', session: reviewedSession({
+          session_id: sessionId, mode: 'topic_drill', topic: 'python', created_at: date,
+          questions: scores.map((_, id) => ({ id, question: point })),
+          scores: scores.map((score, id) => ({ question_id: id, score })),
+        }) })
+        const [observed, predicted] = (await repository.load('user-a')).weak_points
+        expect(observed).toMatchObject({ source: 'session', improved: disproved, sr: { last_score: decisive } })
+        expect(predicted).toMatchObject({ source: 'predicted', improved: false })
+        expect(Boolean(predicted!.archived)).toBe(disproved)
+        expect(predicted!.archived_reason).toBe(disproved ? 'predicted_disproved' : undefined)
+        expect(predicted!.history).toContainEqual(expect.objectContaining({ session_id: sessionId, score: decisive }))
+        expect(predicted!.sr).toBeUndefined()
+      }
+    } finally { sessions.close(); vectors.close() }
+  })
+
+  test('resume extraction confirms only the matching target role when two jobs predict the same point', async () => {
+    const { service, repository, sessions, vectors } = await fixture([extraction(true)])
+    const otherJob = { ...prediction(), topic: '平台岗' }
+    const initial = defaultProfile()
+    initial.weak_points = [otherJob, prediction()]
+    try {
+      await repository.save('user-a', initial)
+      await service.afterReview({ userId: 'user-a', session: reviewedSession({
+        mode: 'resume', topic: null, meta: { target_role: role }, questions: [], scores: [],
+      }) })
+      const points = (await repository.load('user-a')).weak_points
+      expect(points).toHaveLength(2)
+      expect(points.find(item => item.source === 'predicted')).toEqual(otherJob)
+      const confirmed = points.find(item => item.source === 'observed')
+      expect(confirmed).toMatchObject({ point, topic: 'Python 解释器' })
+      expect(confirmed?.history).toContainEqual(expect.objectContaining({ event: 'prediction_confirmed', role }))
+    } finally { sessions.close(); vectors.close() }
+  })
 
   test.each([
     { scores: [4, 9], reason: undefined }, { scores: [9, 4], reason: undefined },

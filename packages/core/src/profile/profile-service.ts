@@ -903,7 +903,8 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
         return current
       }
       const knowledgePoints = () => profile.weak_points.filter(point => isObservedWeakPoint(point) && (!fixedTopic || point.topic === fixedTopic || owners.get(text(point.topic)) === fixedTopic))
-      const role = text(input.session.meta.position)
+      const resumeRole = input.session.mode === 'resume' ? text(input.session.meta.target_role) : ''
+      const role = resumeRole || text(input.session.meta.position)
       const predictions = new Set(profile.weak_points.filter(point => point.source === 'predicted' && point.axis !== 'performance'))
       function matchPrediction(query: string, candidates: WeakPoint[], threshold: number): WeakPoint | undefined {
         const exact = candidates.filter(point => normalized(point.point) === normalized(query))
@@ -954,8 +955,8 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
         if (target) {
           const current = evidenceFor(target)
           current.scored = decisiveScore(current.scored, observation)
-          continue
         }
+        // An older profile can still hold a separate job prediction for the same observed fact.
         const prediction = matchPrediction(observation.text, predictionCandidates, REVIEW_SIMILARITY)
         if (prediction) predictionScores.set(prediction, decisiveScore(predictionScores.get(prediction), observation))
       }

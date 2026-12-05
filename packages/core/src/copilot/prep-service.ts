@@ -7,6 +7,7 @@ import { STRUCTURED_CHAT_OPTIONS } from '../provider/ports.ts'
 import { fill } from '../interview/prompts.ts'
 import type { TaskRecord } from '../interview/model.ts'
 import { INTERVIEW_PHASES } from '../interview/model.ts'
+import { copilotPredictionRole } from './model.ts'
 import type { CopilotDependencies, CopilotPrepUseCases, SearchResult } from './ports.ts'
 import { COPILOT_COMPANY_PROMPT, COPILOT_FIT_PROMPT, COPILOT_JD_PROMPT, COPILOT_RISK_PROMPT, COPILOT_STRATEGY_PROMPT } from './prompts.ts'
 
@@ -227,7 +228,11 @@ export class CopilotPrepService implements CopilotPrepUseCases {
       if (context.signal.aborted) throw context.signal.reason || new Error('Task lease was lost')
       await this.deps.repository.completePrep(prepId, task.user_id, result)
       const predicted = Array.isArray(fitReport.gaps) ? fitReport.gaps.flatMap((raw) => { const gap = object(raw); return gap.risk === 'high' && typeof gap.point === 'string' ? [gap.point] : [] }) : []
-      if (!context.signal.aborted && predicted.length && this.deps.profile.addPredictedWeakPoints) { try { await this.deps.profile.addPredictedWeakPoints({ userId: task.user_id, topic: prep.position || '综合', points: predicted }) } catch { /* prep result remains usable */ } }
+      const role = copilotPredictionRole(prep.position, jdAnalysis)
+      if (!context.signal.aborted && role && predicted.length && this.deps.profile.addPredictedWeakPoints) {
+        try { await this.deps.profile.addPredictedWeakPoints({ userId: task.user_id, topic: role, points: predicted }) }
+        catch { /* prep result remains usable */ }
+      }
       return { prep_id: prepId, status: 'done' }
     } catch (error) {
       if (!context.signal.aborted) await this.deps.repository.failPrep(prepId, task.user_id, error instanceof Error ? error.message.slice(0, 500) : String(error).slice(0, 500))

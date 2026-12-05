@@ -1,3 +1,5 @@
+import { isRecord } from '../kernel/structured-output.ts'
+
 export type CopilotPrepStatus = 'running' | 'done' | 'error'
 
 export type CopilotPrepRecord = {
@@ -11,6 +13,11 @@ export type CopilotPrepRecord = {
   error: string
   result?: Record<string, unknown> | null
   created_at: string
+}
+
+export function copilotPredictionRole(position: string, jdAnalysis: unknown): string {
+  const inferred = isRecord(jdAnalysis) ? jdAnalysis.role_title : undefined
+  return position.trim() || (typeof inferred === 'string' ? inferred.trim() : '')
 }
 
 export type CopilotConversationTurn = { role: 'hr' | 'candidate'; text: string; at: string }
