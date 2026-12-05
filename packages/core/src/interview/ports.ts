@@ -68,11 +68,16 @@ export interface PersistentTaskDispatcher {
   get(taskId: string, userId: string): Promise<TaskRecord | undefined>
 }
 
+export type AfterReviewResult = {
+  extraction: Record<string, unknown>
+  needsRetry: boolean
+}
+
 export interface CandidateProfilePort {
   summary(userId: string, topic?: string, memoryQuery?: string, options?: { includePredictions?: boolean }): Promise<string>
   targetRole(userId: string): Promise<string>
   updateTargetRole(userId: string, role: string): Promise<void>
-  afterReview?(input: { userId: string; session: InterviewSession; context?: RequestContext }): Promise<Record<string, unknown> | undefined>
+  afterReview?(input: { userId: string; session: InterviewSession; context?: RequestContext }): Promise<AfterReviewResult | undefined>
   addPredictedWeakPoints?(input: { userId: string; topic: string; points: string[] }): Promise<void>
 }
 

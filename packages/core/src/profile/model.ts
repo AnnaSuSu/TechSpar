@@ -10,6 +10,7 @@ export type WeakPoint = {
   axis?: string
   confidence?: number
   sr?: Record<string, unknown>
+  needs_reconcile?: string[]
   [key: string]: unknown
 }
 
@@ -51,6 +52,8 @@ export type CandidateProfile = {
   due_reviews?: Array<Record<string, unknown>>
   /** Internal retry state; excluded from profile responses and agent context. */
   _pending_memory?: Record<string, PendingProfileMemory>
+  /** Internal retry state for clearing reconciled session flags; excluded from profile responses and agent context. */
+  _pending_reconcile_clear?: string[]
   /** Sessions with at least one score linked to a question or recording topic. */
   _linked_score_sessions?: string[]
   [key: string]: unknown

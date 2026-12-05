@@ -3,7 +3,7 @@ import { AppError, AuthenticationError } from '../kernel/errors.ts'
 import { parseJsonResponse } from '../kernel/json.ts'
 import { enumValue, finiteNumber, objectArray, record, requiredText, textValue, StructuredOutputError } from '../kernel/structured-output.ts'
 import { STRUCTURED_CHAT_OPTIONS } from '../provider/ports.ts'
-import type { CandidateProfilePort } from '../interview/ports.ts'
+import type { AfterReviewResult, CandidateProfilePort } from '../interview/ports.ts'
 import type { InterviewSession, TaskRecord } from '../interview/model.ts'
 import type { TopicMap } from '../knowledge/model.ts'
 import { fill } from '../interview/prompts.ts'
@@ -11,6 +11,7 @@ import { defaultProfile, type CandidateProfile, type PendingProfileMemory, type 
 import { salience } from './prompt-profile.ts'
 import { coalescePredictions } from './merge.ts'
 import { archiveExpiredPredictions, isActiveObservedWeakPoint, isActivePrediction, isObservedWeakPoint, normalizePredictionText, PREDICTION_CONFIRMED, PREDICTION_DISPROVED, predictionHistory, predictionKey } from './predicted-weak-points.ts'
+import { collectReconcileSnapshot, CONSOLIDATION_ARCHIVE_PREFIX, cosineSimilarity, normalizePointText, pendingReconcileSessions, reconcileProfile, REVIEW_SIMILARITY, STRONG_POINT_SIMILARITY, topicOwners, WEAK_POINT_SIMILARITY } from './reconcile.ts'
 import { decisiveScore, replayReviewSchedule } from './spaced-repetition.ts'
 import { correctUnsupportedPraise, linkedScoreSessions, preserveLegacyImprovement, reviewDecision, reviewEvidenceDate } from './review-evidence.ts'
 import type { ProfileDependencies, ProfileMemorySearchResult, ProfileUseCases } from './ports.ts'
@@ -63,8 +64,6 @@ const CONSOLIDATION_PROMPT = `你是面试教练的模式识别引擎。仅从�
 
 const BEHAVIOR_NAMESPACES = new Set(['reasoning', 'narrative', 'communication', 'metacognition'])
 const BEHAVIOR_ID = /^([a-z_]+)\.([a-z][a-z0-9_]*)$/
-const WEAK_POINT_SIMILARITY = 0.75
-const REVIEW_SIMILARITY = 0.6
 const MEMORY_HALF_LIFE_DAYS = 14
 const MEMORY_DECAY_WEIGHT = 0.3
 const MEMORY_CANDIDATE_COUNT = 20
@@ -72,7 +71,10 @@ const MEMORY_ITEM_CHARS = 600
 const MEMORY_CONTEXT_CHARS = 2000
 const CONSOLIDATION_MIN_ACTIVE = 5
 const CONSOLIDATION_COOLDOWN_MS = 24 * 60 * 60 * 1000
-const CONSOLIDATION_ARCHIVE_PREFIX = 'superseded by consolidation: '
+const MAX_RECONCILE_ATTEMPTS = 3
+
+class StaleReconcileSnapshot extends Error {}
+type VectorBatch = { vectors: Map<string, Float32Array>; failed: boolean }
 
 function id(context: RequestContext): string { if (!context.userId) throw new AuthenticationError(); return context.userId }
 function object(value: unknown): Record<string, unknown> { return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {} }
@@ -108,6 +110,10 @@ function validateProfileObservation(value: unknown, path: string, weak: boolean)
   if (weak && item.consolidates !== undefined) {
     if (!Array.isArray(item.consolidates)) throw new StructuredOutputError('expected an array', `${path}.consolidates`)
     item.consolidates.forEach((point, index) => textValue(point, `${path}.consolidates[${index}]`))
+  }
+  if (item.needs_reconcile !== undefined) {
+    if (!Array.isArray(item.needs_reconcile)) throw new StructuredOutputError('expected an array', `${path}.needs_reconcile`)
+    item.needs_reconcile.forEach((sessionId, index) => textValue(sessionId, `${path}.needs_reconcile[${index}]`))
   }
 }
 
@@ -191,28 +197,36 @@ function sessionMemory(extraction: Record<string, unknown>, session: InterviewSe
   return { createdAt, entries }
 }
 
+function pendingClearSessions(profile: CandidateProfile): Set<string> {
+  if (!Array.isArray(profile._pending_reconcile_clear)) return new Set()
+  return new Set(profile._pending_reconcile_clear.filter((value): value is string => typeof value === 'string' && Boolean(value.trim())))
+}
+
 function trimExtractions(profile: CandidateProfile): void {
   const extractions = object(profile.session_extractions)
-  const completed = Object.keys(extractions).filter(key => !profile._pending_memory?.[key])
+  const pendingReconcile = pendingReconcileSessions(profile)
+  const pendingClear = pendingClearSessions(profile)
+  const completed = Object.keys(extractions).filter(key => !profile._pending_memory?.[key] && !pendingReconcile.has(key) && !pendingClear.has(key))
   for (const stale of completed.slice(0, -100)) delete extractions[stale]
 }
 
-function normalized(value: string): string { return value.toLocaleLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '') }
-
-function cosine(left: Float32Array | undefined, right: Float32Array | undefined): number {
-  if (!left || !right || left.length !== right.length || !left.length) return -1
-  let dot = 0; let leftNorm = 0; let rightNorm = 0
-  for (let index = 0; index < left.length; index += 1) { const a = left[index]!; const b = right[index]!; dot += a * b; leftNorm += a * a; rightNorm += b * b }
-  return leftNorm > 1e-12 && rightNorm > 1e-12 ? dot / Math.sqrt(leftNorm * rightNorm) : -1
+function hasUsableNorm(vector: Float32Array): boolean {
+  let norm = 0
+  for (let index = 0; index < vector.length; index += 1) {
+    const value = vector[index]!
+    if (!Number.isFinite(value)) return false
+    norm += value * value
+  }
+  return norm > 1e-12
 }
 
 function bestTextMatch(query: string, candidates: readonly string[], vectors: Map<string, Float32Array>, threshold: number): number | undefined {
-  const key = normalized(query)
-  const exact = candidates.findIndex((candidate) => normalized(candidate) === key)
+  const key = normalizePointText(query)
+  const exact = key ? candidates.findIndex((candidate) => normalizePointText(candidate) === key) : -1
   if (exact >= 0) return exact
-  const queryVector = vectors.get(query)
+  const queryVector = vectors.get(text(query))
   let best: number | undefined; let score = threshold
-  candidates.forEach((candidate, index) => { const similarity = cosine(queryVector, vectors.get(candidate)); if (similarity >= score) { score = similarity; best = index } })
+  candidates.forEach((candidate, index) => { const similarity = cosineSimilarity(queryVector, vectors.get(text(candidate))); if (similarity >= score) { score = similarity; best = index } })
   return best
 }
 
@@ -358,17 +372,6 @@ function scoredObservations(session: InterviewSession): ScoredObservation[] {
 
 type ReviewCandidate = { text: string; target: WeakPoint }
 function storedName(target: WeakPoint): ReviewCandidate { return { text: target.point, target } }
-
-function topicOwners(topics: TopicMap): Map<string, string | undefined> {
-  const owners = new Map<string, string | undefined>()
-  for (const [key, topic] of Object.entries(topics)) {
-    for (const label of [topic.name, topic.dir]) {
-      if (label) owners.set(label, owners.has(label) && owners.get(label) !== key ? undefined : key)
-    }
-  }
-  for (const key of Object.keys(topics)) owners.set(key, key)
-  return owners
-}
 
 type ReviewEvidence = {
   extracted?: { evidence: string; score: number }
@@ -543,13 +546,21 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
     return { ...parent, requestId: `profile:${operation}:${userId}`, userId, signal: parent?.signal || new AbortController().signal }
   }
 
-  private async vectorsFor(userId: string, values: readonly string[], operation: string, context = this.context(userId, operation)): Promise<Map<string, Float32Array>> {
+  private async vectorsFor(userId: string, values: readonly string[], operation: string, context = this.context(userId, operation)): Promise<VectorBatch> {
     const texts = [...new Set(values.map((value) => value.trim()).filter(Boolean))]
-    if (!texts.length) return new Map()
+    if (!texts.length) return { vectors: new Map(), failed: false }
     try {
       const vectors = await this.deps.embeddings.embed(this.context(userId, operation, context), texts)
-      return new Map(texts.flatMap((value, index) => vectors[index] ? [[value, vectors[index]!]] : []))
-    } catch { await assertContextActive(context); return new Map() }
+      await assertContextActive(context)
+      const dimension = vectors[0]?.length || 0
+      if (vectors.length !== texts.length || !dimension || vectors.some(vector => !vector || vector.length !== dimension || !hasUsableNorm(vector))) {
+        return { vectors: new Map(), failed: true }
+      }
+      return { vectors: new Map(texts.map((value, index) => [value, vectors[index]!])), failed: false }
+    } catch {
+      await assertContextActive(context)
+      return { vectors: new Map(), failed: true }
+    }
   }
 
   async semanticHistory(userId: string, topic: string, query = `${topic} 面试薄弱点 常见错误`, topK = 3): Promise<ProfileMemorySearchResult[]> {
@@ -563,7 +574,7 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
         const timestamp = Date.parse(row.createdAt)
         const age = Number.isFinite(timestamp) ? Math.max(0, (now - timestamp) / 86_400_000) : 0
         const decay = MEMORY_DECAY_WEIGHT * (0.5 ** (age / MEMORY_HALF_LIFE_DAYS)) + (1 - MEMORY_DECAY_WEIGHT)
-        return { chunkType: row.chunkType, content: row.content, ...(row.topic ? { topic: row.topic } : {}), ...(row.sessionId ? { sessionId: row.sessionId } : {}), createdAt: row.createdAt, score: cosine(queryVector, row.embedding) * decay }
+        return { chunkType: row.chunkType, content: row.content, ...(row.topic ? { topic: row.topic } : {}), ...(row.sessionId ? { sessionId: row.sessionId } : {}), createdAt: row.createdAt, score: cosineSimilarity(queryVector, row.embedding) * decay }
       }).filter((row) => Number.isFinite(row.score) && row.score > 0 && row.content.trim()).sort((left, right) => right.score - left.score).slice(0, MEMORY_CANDIDATE_COUNT)
       const sessions = new Map<string, ProfileMemorySearchResult>()
       const candidates: ProfileMemorySearchResult[] = []
@@ -597,7 +608,7 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
     // Unlike optional semantic matching, this write must succeed as a whole or remain retryable.
     const vectors = entries.length ? await this.deps.embeddings.embed(this.context(userId, 'memory-write', context), entries.map(entry => entry.content)) : []
     const dimension = vectors[0]?.length || 0
-    if (vectors.length !== entries.length || vectors.some(vector => !dimension || vector.length !== dimension || !vector.every(Number.isFinite))) {
+    if (vectors.length !== entries.length || vectors.some(vector => !dimension || !vector || vector.length !== dimension || !hasUsableNorm(vector))) {
       throw new Error('Invalid memory embeddings')
     }
     await assertContextActive(context)
@@ -621,6 +632,110 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
     })
   }
 
+  private async flushPendingReconcileClear(userId: string, context: RequestContext): Promise<boolean> {
+    const snapshot = await this.profile(userId)
+    const pending = Array.isArray(snapshot._pending_reconcile_clear)
+      ? [...new Set(snapshot._pending_reconcile_clear.filter((value): value is string => typeof value === 'string' && Boolean(value.trim())))]
+      : []
+    if (!pending.length) return false
+    const stillMarked = pendingReconcileSessions(snapshot)
+    const ready = pending.filter(sessionId => !stillMarked.has(sessionId) && !snapshot._pending_memory?.[sessionId])
+    if (!ready.length) return false
+    const cleared: string[] = []
+    let anyFailed = false
+    for (const sessionId of ready) {
+      await assertContextActive(context)
+      try {
+        await this.deps.sessions.updateMeta(sessionId, userId, { profile_extract_failed: false })
+        cleared.push(sessionId)
+      } catch {
+        await assertContextActive(context)
+        anyFailed = true
+      }
+    }
+    if (cleared.length) {
+      const clearedSet = new Set(cleared)
+      await this.updateProfile(userId, async (profile) => {
+        await assertContextActive(context)
+        const remaining = (profile._pending_reconcile_clear || []).filter(sessionId => !clearedSet.has(sessionId))
+        if (remaining.length) profile._pending_reconcile_clear = remaining
+        else delete profile._pending_reconcile_clear
+        const extractions = object(profile.session_extractions)
+        for (const sessionId of cleared) {
+          if (Object.hasOwn(extractions, sessionId)) {
+            const cached = extractions[sessionId]
+            delete extractions[sessionId]
+            extractions[sessionId] = cached
+          }
+        }
+        trimExtractions(profile)
+      })
+    }
+    return anyFailed
+  }
+
+  private async reconcile(userId: string, currentSessionId: string, context: RequestContext): Promise<{ failed: boolean }> {
+    let reconcileFailed = false
+    for (let attempt = 0; attempt < MAX_RECONCILE_ATTEMPTS; attempt += 1) {
+      await assertContextActive(context)
+      const snapshot = await this.profile(userId)
+      const plan = collectReconcileSnapshot(snapshot)
+      if (!plan.hasMarkedWeak && !plan.hasMarkedStrong) break
+
+      let topics: TopicMap = {}
+      if (plan.hasMarkedWeak) {
+        try { topics = await this.deps.knowledgeStore.loadTopics(userId) }
+        catch { await assertContextActive(context) }
+      }
+      const sessionRoles = new Map<string, string>()
+      const loadedRoleSessions = new Set<string>()
+      if (plan.hasMarkedWeak && plan.hasPredictions) {
+        for (const sessionId of plan.markedWeakSessions) {
+          await assertContextActive(context)
+          loadedRoleSessions.add(sessionId)
+          if (typeof this.deps.sessions?.get !== 'function') continue
+          try {
+            const saved = await this.deps.sessions.get(sessionId, userId)
+            if (saved) {
+              const role = (saved.mode === 'resume' ? text(saved.meta.target_role) : '') || text(saved.meta.position)
+              if (role) sessionRoles.set(sessionId, role)
+            }
+          } catch { await assertContextActive(context) }
+        }
+      }
+      const { vectors, failed } = await this.vectorsFor(userId, plan.texts, 'profile-reconcile', context)
+      if (failed) {
+        reconcileFailed = true
+        break
+      }
+
+      try {
+        await this.updateProfile(userId, async (profile, now) => {
+          await assertContextActive(context)
+          const live = collectReconcileSnapshot(profile)
+          if (!live.hasMarkedWeak && !live.hasMarkedStrong) return
+          if (live.texts.some(value => !vectors.has(value))) throw new StaleReconcileSnapshot()
+          if (live.hasMarkedWeak && live.hasPredictions && live.markedWeakSessions.some(sid => !loadedRoleSessions.has(sid))) {
+            throw new StaleReconcileSnapshot()
+          }
+          reconcileProfile(profile, { vectors, topics, sessionRoles, currentSessionId, now })
+          trimExtractions(profile)
+          profile.updated_at = now
+        })
+        reconcileFailed = false
+        break
+      } catch (error) {
+        if (error instanceof StaleReconcileSnapshot) {
+          if (attempt === MAX_RECONCILE_ATTEMPTS - 1) reconcileFailed = true
+          continue
+        }
+        throw error
+      }
+    }
+    const clearFailed = await this.flushPendingReconcileClear(userId, context)
+    return { failed: reconcileFailed || clearFailed }
+  }
+
   async get(context: RequestContext): Promise<CandidateProfile> {
     const userId = id(context)
     const profile = await this.profile(userId)
@@ -628,7 +743,7 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
     // renewal and archive synchronization until the next write.
     const weakPoints = profile.weak_points.map(point => ({ ...point }))
     archiveExpiredPredictions(weakPoints, new Date().toISOString())
-    const { _pending_memory: _, _linked_score_sessions: _scored, ...publicProfile } = profile
+    const { _pending_memory: _, _pending_reconcile_clear: _reconcileClear, _linked_score_sessions: _scored, ...publicProfile } = profile
     return { ...publicProfile, weak_points: weakPoints, due_reviews: this.dueWeakPoints(weakPoints).map((point) => ({ point: point.point, topic: point.topic, next_review: object(point.sr).next_review })) }
   }
 
@@ -821,14 +936,20 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
     })
   }
 
-  async afterReview(input: { userId: string; session: InterviewSession; context?: RequestContext }): Promise<Record<string, unknown>> {
+  async afterReview(input: { userId: string; session: InterviewSession; context?: RequestContext }): Promise<AfterReviewResult> {
     const context = this.context(input.userId, input.session.session_id, input.context)
     await assertContextActive(context)
     const before = await this.profile(input.userId)
     const cached = object(object(before.session_extractions)[input.session.session_id])
     if (Object.hasOwn(object(before.session_extractions), input.session.session_id)) {
-      await this.projectSessionMemory(input.userId, input.session.session_id, before._pending_memory?.[input.session.session_id], context)
-      return cached
+      const reconciled = await this.reconcile(input.userId, input.session.session_id, context)
+      const current = await this.profile(input.userId)
+      await this.projectSessionMemory(input.userId, input.session.session_id, current._pending_memory?.[input.session.session_id], context)
+      const latest = await this.profile(input.userId)
+      const needsRetry = reconciled.failed
+        || pendingReconcileSessions(latest).has(input.session.session_id)
+        || Boolean(latest._pending_memory?.[input.session.session_id])
+      return { extraction: object(object(latest.session_extractions)[input.session.session_id] ?? cached), needsRetry }
     }
     const transcript = input.session.transcript.map((message) => `${message.role === 'user' ? '候选人' : '面试官'}: ${message.content}`).join('\n')
     let extraction: Record<string, unknown> | undefined
@@ -848,7 +969,7 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
       ...before.weak_points.map((point) => point.point), ...before.strong_points.map((point) => point.point),
       ...weak.map((item) => text(item.point)), ...strong.map((item) => text(item.point)), ...observations.map((item) => item.text),
     ]
-    const vectors = await this.vectorsFor(input.userId, embeddingTexts, 'profile-update', context)
+    const { vectors, failed: embeddingFailed } = await this.vectorsFor(input.userId, embeddingTexts, 'profile-update', context)
     const overallScore = number(object(input.session.overall).avg_score) ?? number(extraction.avg_score) ?? roundedAverage(input.session.scores.map((score) => number(score.score)).filter((score): score is number => score !== undefined)) ?? 5
     const fixedTopic = input.session.topic
     let topics: TopicMap = {}
@@ -872,10 +993,10 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
       if (index === undefined) return undefined
       const match = scoped[index]!
       if (!fixedTopic && !knownTopic) {
-        const name = normalized(match.text)
-        const point = normalized(match.target.point)
-        const exact = normalized(query) === name
-        const sameName = scoped.filter(entry => normalized(entry.text) === name || (!exact && normalized(entry.target.point) === point))
+        const name = normalizePointText(match.text)
+        const point = normalizePointText(match.target.point)
+        const exact = normalizePointText(query) === name
+        const sameName = scoped.filter(entry => normalizePointText(entry.text) === name || (!exact && normalizePointText(entry.target.point) === point))
         if (sameName.some(entry => storedTopic(entry) !== storedTopic(match))) {
           // An unregistered label can break a tie between these names. An
           // unrelated point with that label cannot restrict the whole search.
@@ -890,8 +1011,16 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
       await assertContextActive(context)
       // The initial load happens before LLM/embedding I/O; recheck under the repository lock.
       const existing = object(object(profile.session_extractions)[input.session.session_id])
-      if (Object.hasOwn(object(profile.session_extractions), input.session.session_id)) return { extraction: existing, pending: profile._pending_memory?.[input.session.session_id] }
+      if (Object.hasOwn(object(profile.session_extractions), input.session.session_id)) {
+        return {
+          extraction: existing,
+          pending: profile._pending_memory?.[input.session.session_id],
+          cacheHit: true,
+          needsReconcile: pendingReconcileSessions(profile).has(input.session.session_id),
+        }
+      }
       prepare(profile)
+      let needsReconcile = false
       const evidenceDate = reviewEvidenceDate(input.session, now)
       const scoredSessions = linkedScoreSessions(profile)
       if (observations.length) scoredSessions.add(input.session.session_id)
@@ -924,7 +1053,7 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
         for (const group of predictionGroups) {
           const exact = group.filter(candidate => normalizePredictionText(candidate.text) === identity)
           if (exact.length) return exact.length === 1 ? exact[0] : undefined
-          const [best, next] = group.map(candidate => ({ candidate, similarity: cosine(vectors.get(query), vectors.get(candidate.text)) }))
+          const [best, next] = group.map(candidate => ({ candidate, similarity: cosineSimilarity(vectors.get(text(query)), vectors.get(text(candidate.text))) }))
             .filter(match => match.similarity >= threshold)
             .sort((left, right) => right.similarity - left.similarity)
           if (best) return !next || best.similarity - next.similarity > 1e-6 ? best.candidate : undefined
@@ -953,6 +1082,11 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
         }
         if (!target) {
           target = { ...item, point, topic, source: 'observed', first_seen: evidenceDate, times_seen: 0, improved: false, sr: {}, history: [] }
+          delete target.needs_reconcile
+          if (embeddingFailed && isObservedWeakPoint(target)) {
+            target.needs_reconcile = [input.session.session_id]
+            needsReconcile = true
+          }
           profile.weak_points.push(target)
         }
         evidenceFor(target).extracted = { evidence: point, score: number(item.score) ?? overallScore }
@@ -984,8 +1118,16 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
         const point = text(item.point); const topic = text(item.topic) || input.session.topic || ''
         const target = matchPoint(point, [topic], unscoredCandidates, REVIEW_SIMILARITY)
         if (target) evidenceFor(target).strength = point
-        const strongMatch = bestTextMatch(point, profile.strong_points.map((value) => value.point), vectors, 0.8)
-        if (strongMatch === undefined) profile.strong_points.push({ ...item, point, topic, first_seen: now })
+        const strongMatch = bestTextMatch(point, profile.strong_points.map((value) => value.point), vectors, STRONG_POINT_SIMILARITY)
+        if (strongMatch === undefined) {
+          const created: Record<string, unknown> & { point: string } = { ...item, point, topic, first_seen: now }
+          delete created.needs_reconcile
+          if (embeddingFailed && created.axis !== 'performance' && created.source !== 'consolidated') {
+            created.needs_reconcile = [input.session.session_id]
+            needsReconcile = true
+          }
+          profile.strong_points.push(created)
+        }
       }
       for (const [point, collected] of evidence) {
         applyReviewEvidence(point, collected, input.session.session_id, evidenceDate, now, scoredSessions)
@@ -1004,11 +1146,15 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
       profile._pending_memory[input.session.session_id] = pending
       trimExtractions(profile)
       profile.updated_at = now
-      return { extraction: extraction!, pending, appliedAt: now }
+      return { extraction: extraction!, pending, appliedAt: now, cacheHit: false, needsReconcile }
     })
 
     await this.projectSessionMemory(input.userId, input.session.session_id, applied.pending, context)
-    if (applied.appliedAt) await this.consolidate(input.userId, applied.appliedAt, context)
-    return applied.extraction
+    if (applied.appliedAt && !applied.needsReconcile) await this.consolidate(input.userId, applied.appliedAt, context)
+    const latest = applied.needsReconcile || applied.cacheHit ? await this.profile(input.userId) : undefined
+    const needsRetry = latest
+      ? pendingReconcileSessions(latest).has(input.session.session_id) || Boolean(latest._pending_memory?.[input.session.session_id])
+      : false
+    return { extraction: applied.extraction, needsRetry }
   }
 }

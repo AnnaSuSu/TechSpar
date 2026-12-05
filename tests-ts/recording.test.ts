@@ -64,7 +64,7 @@ describe('recording review', () => {
     const sessions = new BunInterviewSessionRepository(await databasePath()); sessions.initialize()
     let profileWrites = 0
     const tasks: PersistentTaskDispatcher = { async enqueue(input) { return task(input.taskId) }, async get() { return undefined } }
-    const profile: CandidateProfilePort = { async summary() { return '' }, async targetRole() { return '' }, async updateTargetRole() {}, async afterReview() { profileWrites++; return {} } }
+    const profile: CandidateProfilePort = { async summary() { return '' }, async targetRole() { return '' }, async updateTargetRole() {}, async afterReview() { profileWrites++; return { extraction: {}, needsRetry: false } } }
     const ai = new Replies(failure.replies.map(value => JSON.stringify(value)))
     const service = new RecordingService({ sessions, tasks, ids: { next: () => 'bad' }, ai, profile, transcription: { async transcribe() { return '' } } })
     try {
@@ -125,7 +125,7 @@ describe('recording review', () => {
     let profileWrites = 0
     const profile: CandidateProfilePort = {
       summary: evaluationSummary, async targetRole() { return '' }, async updateTargetRole() {},
-      async afterReview({ session }) { profileWrites += 1; expect(session.status).toBe('reviewed'); return {} },
+      async afterReview({ session }) { profileWrites += 1; expect(session.status).toBe('reviewed'); return { extraction: {}, needsRetry: false } },
     }
     const ai = new Replies([
       JSON.stringify({ qa_pairs: [{ id: 1, question: '解释事件循环', answer: '任务队列与调用栈协作', focus_area: '运行时', topic: 'js' }] }),
@@ -165,7 +165,7 @@ test('Copilot conversations use durable dual review tasks and retain their sourc
   const sessions = new BunInterviewSessionRepository(await databasePath()); sessions.initialize()
   const queued: TaskRecord[] = []; const written: string[] = []
   const tasks: PersistentTaskDispatcher = { async enqueue(input) { const value = { ...task(input.taskId), type: input.type }; queued.push(value); return value }, async get() { return undefined } }
-  const profile: CandidateProfilePort = { async summary() { return '' }, async targetRole() { return '' }, async updateTargetRole() {}, async afterReview({ session }) { written.push(session.mode); return {} } }
+  const profile: CandidateProfilePort = { async summary() { return '' }, async targetRole() { return '' }, async updateTargetRole() {}, async afterReview({ session }) { written.push(session.mode); return { extraction: {}, needsRetry: false } } }
   const ai = new Replies([
     JSON.stringify({ qa_pairs: [{ id: 1, question: '解释事件循环', answer: '调用栈和任务队列' }] }),
     JSON.stringify({ scores: [{ question_id: 1, score: 8 }], overall: { avg_score: 8, summary: '回答清晰' } }),

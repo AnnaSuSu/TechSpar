@@ -877,7 +877,7 @@ describe('long-term profile loop', () => {
     expect(profile.behavior_signals['communication.overlong_answer']).toMatchObject({ namespace: 'communication', description: '回答偏长', times_seen: 1, examples: [{ session_id: 'high-score', snippet: '结论后又重复了两次' }] })
 
     const duplicate = await service.afterReview({ userId: 'user-a', session: reviewedSession({ session_id: 'high-score', scores: [{ question_id: 1, score: 9, difficulty: 4 }], overall: { avg_score: 9 } }) })
-    expect(duplicate).toMatchObject({ avg_score: 9 })
+    expect(duplicate).toMatchObject({ extraction: { avg_score: 9 }, needsRetry: false })
     expect((await repository.load('user-a')).stats.total_sessions).toBe(1)
 
     await service.afterReview({ userId: 'user-a', session: reviewedSession({ session_id: 'low-score' }) })
@@ -1859,5 +1859,391 @@ describe('anonymous legacy improvement transitions', () => {
     expect(mergeProfiles(broken, modern).weak_points[0]?.improved).toBeTrue()
     entries[1]!.evidence = '独立证据'
     expect(mergeProfiles(broken, old).weak_points[0]?.improved).toBeTrue()
+  })
+})
+
+describe('embedding failure reconciliation rules', () => {
+  const day = (n: number) => `2026-04-${String(n).padStart(2, '0')}T10:00:00.000Z`
+
+  test('preserves a legacy opaque SM-2 baseline, retains earlier history without corrupting it, and replays newer reviews', async () => {
+    const legacySr = { repetitions: 3, interval_days: 7, ease_factor: 2.3, last_score: 7, next_review: '2026-03-27' }
+    const { service, repository, sessions, vectors } = await fixture([])
+    const initial = defaultProfile()
+    initial.session_extractions = { 'retry-session': { session_summary: '摘要', weak_points: [{ point: '全局解释器锁', topic: 'python' }], strong_points: [], behavior_signals: [] } }
+    initial.weak_points = [
+      {
+        point: 'GIL 机制', topic: 'python', source: 'session', first_seen: '2026-01-01T00:00:00.000Z', last_seen: '2026-03-20T00:00:00.000Z',
+        times_seen: 4, improved: false, sr: legacySr,
+        history: [{ date: '2026-03-20T00:00:00.000Z', event: 'reviewed', score: 7, evidence: '旧记录' }],
+      },
+      {
+        point: '全局解释器锁', topic: 'python', source: 'observed', first_seen: '2026-03-10T10:00:00.000Z', last_seen: day(1),
+        times_seen: 2, improved: false, needs_reconcile: ['retry-session'],
+        sr: sm2Update({}, 8, new Date(day(1))),
+        history: [
+          { date: '2026-03-10T10:00:00.000Z', event: 'reviewed', session_id: 'before-baseline', score: 3, evidence: '早期记录', sm2: true, negative_evidence: true },
+          { date: day(1), event: 'reviewed', session_id: 'retry-session', score: 8, evidence: '后续高分', sm2: true },
+        ],
+      },
+    ]
+    await repository.save('user-a', initial)
+    try {
+      const result = await service.afterReview({ userId: 'user-a', session: reviewedSession({ session_id: 'retry-session' }) })
+      expect(result.needsRetry).toBeFalse()
+      const stored = (await repository.load('user-a')).weak_points
+      expect(stored).toHaveLength(1)
+      expect(stored[0]).toMatchObject({
+        point: 'GIL 机制',
+        source: 'session',
+        sr_baseline: legacySr,
+        sr: sm2Update(legacySr, 8, new Date(day(1))),
+        improved: true,
+        improved_at: day(1),
+      })
+      expect(stored[0]?.needs_reconcile).toBeUndefined()
+      expect(stored[0]?.history).toContainEqual(expect.objectContaining({ session_id: 'before-baseline', score: 3 }))
+      expect(stored[0]?.history).toContainEqual(expect.objectContaining({ session_id: 'retry-session', score: 8 }))
+    } finally { sessions.close(); vectors.close() }
+  })
+
+  test('same-session reconciliation keeps low-score and explicit-extraction priority and deducts duplicate negative counts', async () => {
+    const replies = [
+      JSON.stringify({
+        session_summary: '高分答对但又提取同义薄弱点',
+        weak_points: [{ point: '全局解释器锁', topic: 'python', score: 4 }],
+        strong_points: [], behavior_signals: [], avg_score: 9,
+      }),
+      JSON.stringify({
+        session_summary: '同场提取两个同义薄弱点',
+        weak_points: [{ point: '事务边界', topic: 'database', score: 8 }, { point: '事务隔离边界', topic: 'database', score: 3 }],
+        strong_points: [], behavior_signals: [], avg_score: 6,
+      }),
+      JSON.stringify({
+        session_summary: '同场低分命中主条目且新建同义副本',
+        weak_points: [{ point: '全局解释器锁细节', topic: 'python', score: 7 }],
+        strong_points: [], behavior_signals: [], avg_score: 4,
+      }),
+    ]
+    const { service, repository, sessions, vectors, embeddings } = await fixture(replies)
+    const initial = defaultProfile()
+    initial.weak_points = [{
+      point: 'GIL 机制', topic: 'python', first_seen: day(1), last_seen: day(1), times_seen: 2, improved: false, sr: {}, sr_baseline: {},
+      history: [{ date: day(1), event: 'reviewed', session_id: 'prior', score: 4, sm2: true, negative_evidence: true }],
+    }]
+    await repository.save('user-a', initial)
+    const realEmbed = embeddings.embed.bind(embeddings)
+    let failUpdate = true
+    embeddings.embed = async (ctx, texts) => {
+      if (failUpdate && ctx.requestId.includes('profile-update')) throw new Error('offline')
+      return realEmbed(ctx, texts)
+    }
+
+    try {
+      // Session 1: exact score 9 hits 'GIL 机制' (marking improved: true, not incrementing times_seen),
+      // while synonym extraction (score 4) creates duplicate '全局解释器锁'.
+      const s1 = reviewedSession({
+        session_id: 'same-s1', created_at: day(2),
+        questions: [{ id: 1, question: 'GIL 机制' }], scores: [{ question_id: 1, score: 9 }], overall: { avg_score: 9 },
+      })
+      expect((await service.afterReview({ userId: 'user-a', session: s1 })).needsRetry).toBeTrue()
+      expect((await repository.load('user-a')).weak_points.find(p => p.point === 'GIL 机制')?.improved).toBeTrue()
+
+      // Session 2: extracts two database synonyms in the same session.
+      const s2 = reviewedSession({
+        session_id: 'same-s2', topic: 'database', created_at: day(3),
+        questions: [], scores: [], overall: { avg_score: 6 },
+      })
+      expect((await service.afterReview({ userId: 'user-a', session: s2 })).needsRetry).toBeTrue()
+
+      // Session 3: low score 4 exact-matches 'GIL 机制' (times_seen 2 -> 3) AND creates synonym duplicate (+1).
+      const s3 = reviewedSession({
+        session_id: 'same-s3', created_at: day(4),
+        questions: [{ id: 1, question: 'GIL 机制' }], scores: [{ question_id: 1, score: 4 }], overall: { avg_score: 4 },
+      })
+      expect((await service.afterReview({ userId: 'user-a', session: s3 })).needsRetry).toBeTrue()
+
+      failUpdate = false
+      expect((await service.afterReview({ userId: 'user-a', session: s1 })).needsRetry).toBeFalse()
+
+      const stored = (await repository.load('user-a')).weak_points
+      const gil = stored.find(p => p.point === 'GIL 机制')!
+      const tx = stored.find(p => p.topic === 'database')!
+      expect(stored).toHaveLength(2)
+      // prior (2) + same-s1 explicit (+1, main wasn't negative) + same-s3 (+1, deducted duplicate) = 4
+      expect(gil).toMatchObject({ improved: false, times_seen: 4, sr: { last_score: 4, repetitions: 0 } })
+      const gilS1Reviews = (gil.history as Record<string, unknown>[]).filter(e => e.event === 'reviewed' && e.session_id === 'same-s1')
+      expect(gilS1Reviews).toEqual([expect.objectContaining({ score: 4, negative_evidence: true })])
+      expect((gil.history as Record<string, unknown>[]).some(e => e.event === 'regressed')).toBeTrue()
+
+      // Two synonyms in same-s2 collapse into 1 observation with lowest score 3.
+      expect(tx).toMatchObject({ times_seen: 1, sr: { last_score: 3, repetitions: 0 } })
+      const txS2Reviews = (tx.history as Record<string, unknown>[]).filter(e => e.event === 'reviewed' && e.session_id === 'same-s2')
+      expect(txS2Reviews).toHaveLength(1)
+    } finally { sessions.close(); vectors.close() }
+  })
+
+  test('prevents transitive chaining, preserves ambiguous candidates, respects domain/axis/consolidated boundaries, and applies 0.8 strong-point threshold', async () => {
+    const customVectors: Record<string, Float32Array> = {
+      // Chain: A~B = cos(35°) ≈ 0.819 >= 0.75, B~C ≈ 0.819 >= 0.75, A~C = cos(70°) ≈ 0.342 < 0.75
+      '链点A': Float32Array.from([1, 0, 0, 0]),
+      '链点B': Float32Array.from([Math.cos(35 * Math.PI / 180), Math.sin(35 * Math.PI / 180), 0, 0]),
+      '链点C': Float32Array.from([Math.cos(70 * Math.PI / 180), Math.sin(70 * Math.PI / 180), 0, 0]),
+      // Ambiguous unmarked targets U1 and U2 both >= 0.75 to M
+      '旧点U1': Float32Array.from([0, 0, 1, 0]),
+      '旧点U2': Float32Array.from([0, 0, 0.98, 0.199]),
+      '歧义点M': Float32Array.from([0, 0, 0.99, 0.141]),
+      // Strong points: 0.79 below 0.8, 0.85 above 0.8 (on orthogonal axes so 0.79*0.85=0.6715 < 0.8)
+      '强项基准': Float32Array.from([0, 0, 0, 1]),
+      '强项不足阈值': Float32Array.from([0, Math.sqrt(1 - 0.79 ** 2), 0, 0.79]),
+      '强项同义': Float32Array.from([0, 0, Math.sqrt(1 - 0.85 ** 2), 0.85]),
+      // Cross-domain & performance & consolidated
+      '事务隔离': Float32Array.from([1, 0, 0, 0]),
+      '事务隔离机制': Float32Array.from([1, 0, 0, 0]),
+      '跨会话规律': Float32Array.from([1, 0, 0, 0]),
+      '表达偏慢': Float32Array.from([1, 0, 0, 0]),
+    }
+    const { service, repository, sessions, vectors, embeddings } = await fixture([])
+    embeddings.embed = async (_ctx, texts) => texts.map(t => customVectors[t] ?? Float32Array.from([0, 1, 0, 0]))
+
+    const initial = defaultProfile()
+    initial.session_extractions = { s: { session_summary: '摘要', weak_points: [], strong_points: [], behavior_signals: [] } }
+    initial.weak_points = [
+      { point: '链点A', topic: 'python', first_seen: day(1), times_seen: 1 },
+      { point: '链点B', topic: 'python', first_seen: day(2), times_seen: 1, needs_reconcile: ['s'] },
+      { point: '链点C', topic: 'python', first_seen: day(3), times_seen: 1, needs_reconcile: ['s'] },
+      { point: '旧点U1', topic: 'python', first_seen: day(1), times_seen: 1 },
+      { point: '旧点U2', topic: 'python', first_seen: day(2), times_seen: 1 },
+      { point: '歧义点M', topic: 'python', first_seen: day(3), times_seen: 1, needs_reconcile: ['s'] },
+      { point: '事务隔离', topic: 'mysql', first_seen: day(1), times_seen: 1 },
+      { point: '事务隔离', topic: 'postgres', first_seen: day(1), times_seen: 1 },
+      { point: '事务隔离机制', topic: '综合', first_seen: day(2), times_seen: 1, needs_reconcile: ['s'] },
+      { point: '跨会话规律', topic: 'cross_cutting', source: 'consolidated', first_seen: day(1), consolidates: ['链点A'] },
+      { point: '表达偏慢', topic: 'python', axis: 'performance', first_seen: day(1) },
+    ]
+    initial.strong_points = [
+      { point: '强项基准', topic: 'python', first_seen: day(1) },
+      { point: '强项不足阈值', topic: 'python', first_seen: day(2), needs_reconcile: ['s'] },
+      { point: '强项同义', topic: 'python', first_seen: day(3), needs_reconcile: ['s'] },
+      { point: '强项同义', topic: 'database', first_seen: day(3), needs_reconcile: ['s'] },
+      { point: '强项基准', topic: 'python', axis: 'performance', first_seen: day(1) },
+    ]
+    await repository.save('user-a', initial)
+    try {
+      const result = await service.afterReview({ userId: 'user-a', session: reviewedSession({ session_id: 's' }) })
+      expect(result.needsRetry).toBeFalse()
+      const stored = await repository.load('user-a')
+      // All weak points preserved because every group is transitive, ambiguous, cross-domain, consolidated, or performance;
+      // yet reconciliation concluded cleanly with all needs_reconcile flags cleared.
+      expect(stored.weak_points).toHaveLength(initial.weak_points.length)
+      expect(stored.weak_points.every(p => p.needs_reconcile === undefined)).toBeTrue()
+      // Strong points: only '强项同义' in 'python' merged into '强项基准' (>= 0.8); 0.79, database, and performance all preserved.
+      expect(stored.strong_points.map(p => `${p.point}:${p.topic}:${p.axis ?? ''}`)).toEqual([
+        '强项基准:python:',
+        '强项不足阈值:python:',
+        '强项同义:database:',
+        '强项基准:python:performance',
+      ])
+      expect(stored.strong_points.every(p => p.needs_reconcile === undefined)).toBeTrue()
+    } finally { sessions.close(); vectors.close() }
+  })
+
+  test('selects primary by valid first_seen with timezone-aware comparison and order-independent tie-breaking', async () => {
+    const orders = [
+      [
+        { point: '全局解释器锁', topic: 'python', first_seen: '', needs_reconcile: ['s'] },
+        { point: 'GIL 机制', topic: 'python', first_seen: '2026-04-02T12:00:00+08:00', needs_reconcile: ['s'] },
+        { point: 'GIL 原理', topic: 'python', first_seen: '2026-04-02T04:00:00.000Z', needs_reconcile: ['s'] },
+      ],
+      [
+        { point: 'GIL 原理', topic: 'python', first_seen: '2026-04-02T04:00:00.000Z', needs_reconcile: ['s'] },
+        { point: 'GIL 机制', topic: 'python', first_seen: '2026-04-02T12:00:00+08:00', needs_reconcile: ['s'] },
+        { point: '全局解释器锁', topic: 'python', first_seen: '', needs_reconcile: ['s'] },
+      ],
+    ]
+    const winners: string[] = []
+    for (const points of orders) {
+      const { service, repository, sessions, vectors } = await fixture([])
+      const initial = defaultProfile()
+      initial.session_extractions = { s: { session_summary: '摘要', weak_points: [], strong_points: [], behavior_signals: [] } }
+      initial.weak_points = points.map(item => ({ ...item, source: 'observed', times_seen: 1 }))
+      await repository.save('user-a', initial)
+      try {
+        await service.afterReview({ userId: 'user-a', session: reviewedSession({ session_id: 's' }) })
+        const stored = (await repository.load('user-a')).weak_points
+        expect(stored).toHaveLength(1)
+        winners.push(stored[0]!.point)
+      } finally { sessions.close(); vectors.close() }
+    }
+    // Invalid empty first_seen never wins; equal timestamps (12:00+08:00 === 04:00Z) tie-break deterministically by code-point order.
+    expect(winners[0]).toBe(winners[1])
+    expect(winners[0]).not.toBe('全局解释器锁')
+  })
+
+  test('rewrites pattern consolidates references on merge and restores primary correctly when patterns are refuted', async () => {
+    const { service, repository, sessions, vectors } = await fixture([])
+    const initial = defaultProfile()
+    initial.session_extractions = { s: { session_summary: '摘要', weak_points: [], strong_points: [], behavior_signals: [] } }
+    initial.weak_points = [
+      {
+        point: 'GIL 机制', topic: 'python', source: 'observed', first_seen: day(1), last_seen: day(1), times_seen: 1,
+        archived: true, archived_at: day(3), archived_reason: 'superseded_by_consolidation',
+        history: [{ date: day(3), event: 'archived', reason: 'superseded by consolidation: 规律一' }],
+      },
+      {
+        point: '全局解释器锁', topic: 'python', source: 'observed', first_seen: day(2), last_seen: day(2), times_seen: 1,
+        needs_reconcile: ['s'],
+        archived: true, archived_at: day(4), archived_reason: 'superseded_by_consolidation',
+        history: [{ date: day(4), event: 'archived', reason: 'superseded by consolidation: 规律二' }],
+      },
+      { point: '事务边界', topic: 'database', source: 'observed', first_seen: day(1), archived: true, archived_reason: 'superseded_by_consolidation' },
+      { point: '规律一', source: 'consolidated', confidence: 0.7, consolidates: ['GIL 机制', '事务边界'] },
+      { point: '规律二', source: 'consolidated', confidence: 0.7, consolidates: ['GIL 机制', '全局解释器锁', '事务边界'] },
+    ]
+    await repository.save('user-a', initial)
+    try {
+      await service.afterReview({ userId: 'user-a', session: reviewedSession({ session_id: 's' }) })
+      const merged = await repository.load('user-a')
+      expect(merged.weak_points.filter(p => p.source !== 'consolidated')).toHaveLength(2)
+      const r2 = merged.weak_points.find(p => p.point === '规律二')!
+      expect(r2.consolidates).toEqual(['GIL 机制', '事务边界'])
+
+      // Refuting 规律二 keeps GIL 机制 archived while 规律一 still covers it.
+      await service.feedback(context, '规律二', 'inaccurate')
+      expect((await repository.load('user-a')).weak_points.find(p => p.point === 'GIL 机制')?.archived).toBeTrue()
+
+      // Refuting 规律一 restores GIL 机制.
+      await service.feedback(context, '规律一', 'inaccurate')
+      expect((await repository.load('user-a')).weak_points.find(p => p.point === 'GIL 机制')?.archived).toBeFalse()
+    } finally { sessions.close(); vectors.close() }
+  })
+
+  test('prediction reconciliation enforces explicit extraction, multi-role isolation, expired/disproved confirmation, and C/C#/C++ separation', async () => {
+    const customEmbed = (value: string): Float32Array => {
+      if (/GIL|全局解释器锁/.test(value)) return Float32Array.from([1, 0, 0, 0, 0])
+      if (/C#/.test(value) || /Ｃ＃/.test(value)) return Float32Array.from([0, 1, 0, 0, 0])
+      if (/C\+\+/.test(value)) return Float32Array.from([0, 0, 1, 0, 0])
+      if (/^C\s*基础/.test(value)) return Float32Array.from([0, 0, 0, 1, 0])
+      return Float32Array.from([0, 0, 0, 0, 1])
+    }
+
+    // 1. Multi-role isolation: role-scoped session confirms only its own job; unscored/unroled sees ambiguity and preserves both.
+    for (const hasRole of [true, false]) {
+      const { service, repository, sessions, vectors, embeddings } = await fixture([
+        JSON.stringify({ session_summary: '复盘', weak_points: [{ point: '全局解释器锁', topic: 'python' }], strong_points: [], behavior_signals: [] }),
+      ])
+      embeddings.embed = async (ctx, texts) => {
+        if (ctx.requestId.includes('profile-update')) throw new Error('offline')
+        return texts.map(customEmbed)
+      }
+      const initial = defaultProfile()
+      initial.weak_points = [
+        { point: 'GIL 机制', topic: '后端岗', source: 'predicted', first_seen: '2026-01-01T00:00:00Z', last_seen: day(1), archived: true, archived_reason: 'predicted_disproved' },
+        { point: 'GIL 机制', topic: '平台岗', source: 'predicted', first_seen: '2026-01-01T00:00:00Z', last_seen: day(1) },
+      ]
+      await repository.save('user-a', initial)
+      await sessions.create({ sessionId: 'role-s', userId: 'user-a', mode: 'resume', meta: hasRole ? { target_role: '后端岗' } : {} })
+      try {
+        const s = reviewedSession({ session_id: 'role-s', mode: 'resume', topic: null, meta: hasRole ? { target_role: '后端岗' } : {}, questions: [], scores: [], created_at: day(5) })
+        await service.afterReview({ userId: 'user-a', session: s })
+        await service.afterReview({ userId: 'user-a', session: s })
+        const stored = (await repository.load('user-a')).weak_points
+        const remainingPredictions = stored.filter(p => p.source === 'predicted')
+        const observed = stored.find(p => p.source === 'observed')!
+        if (hasRole) {
+          expect(remainingPredictions).toMatchObject([{ topic: '平台岗', source: 'predicted' }])
+          expect(observed.archived).toBeFalsy()
+          expect(observed.history).toContainEqual(expect.objectContaining({ event: 'prediction_confirmed', role: '后端岗' }))
+        } else {
+          expect(remainingPredictions).toHaveLength(2)
+          expect((observed.history as Record<string, unknown>[]).some(e => e.event === 'prediction_confirmed')).toBeFalse()
+        }
+      } finally { sessions.close(); vectors.close() }
+    }
+
+    // 2. Non-extracted observation cannot confirm a prediction, and C/C#/C++ symbols stay distinct.
+    {
+      const { service, repository, sessions, vectors, embeddings } = await fixture([])
+      embeddings.embed = async (_ctx, texts) => texts.map(customEmbed)
+      const initial = defaultProfile()
+      initial.session_extractions = {
+        'no-extract': { session_summary: '无弱点提取', weak_points: [], strong_points: [{ point: '全局解释器锁', topic: 'python' }], behavior_signals: [] },
+        'csharp-only': { session_summary: 'C# 弱点', weak_points: [{ point: 'Ｃ＃基础', topic: 'csharp' }], strong_points: [], behavior_signals: [] },
+      }
+      initial.weak_points = [
+        { point: 'GIL 机制', topic: '后端岗', source: 'predicted', first_seen: '2026-01-01T00:00:00Z', last_seen: day(1) },
+        { point: '全局解释器锁', topic: 'python', source: 'observed', first_seen: day(2), times_seen: 1, needs_reconcile: ['no-extract'] },
+        { point: 'C 基础', topic: '后端岗', source: 'predicted', first_seen: '2026-01-01T00:00:00Z', last_seen: day(1) },
+        { point: 'C# 基础', topic: '后端岗', source: 'predicted', first_seen: '2026-01-01T00:00:00Z', last_seen: day(1) },
+        { point: 'C++ 基础', topic: '后端岗', source: 'predicted', first_seen: '2026-01-01T00:00:00Z', last_seen: day(1) },
+        { point: 'Ｃ＃基础', topic: 'csharp', source: 'observed', first_seen: day(3), times_seen: 1, needs_reconcile: ['csharp-only'] },
+      ]
+      await repository.save('user-a', initial)
+      try {
+        await service.afterReview({ userId: 'user-a', session: reviewedSession({ session_id: 'csharp-only' }) })
+        const stored = (await repository.load('user-a')).weak_points
+        // GIL prediction was NOT confirmed because 'no-extract' had no explicit weak_point extraction.
+        expect(stored.some(p => p.source === 'predicted' && p.point === 'GIL 机制')).toBeTrue()
+        // Only C# 基础 was confirmed by Ｃ＃基础; C 基础 and C++ 基础 remain independent predictions!
+        expect(stored.filter(p => p.source === 'predicted' && /C/.test(p.point)).map(p => p.point)).toEqual(['C 基础', 'C++ 基础'])
+        const csharp = stored.find(p => p.source === 'observed' && p.topic === 'csharp')!
+        expect(csharp.history).toContainEqual(expect.objectContaining({ event: 'prediction_confirmed', role: '后端岗', prediction: 'C# 基础' }))
+      } finally { sessions.close(); vectors.close() }
+    }
+  })
+
+  test('unarchives consolidation-archived primary when a newer failed observation merges in, and preserves sourceless/session legacy observations and C/C#/C++ separation on failure', async () => {
+    const customEmbed = (value: string): Float32Array => {
+      if (/GIL|全局解释器锁/.test(value)) return Float32Array.from([1, 0, 0, 0])
+      if (/C#/.test(value)) return Float32Array.from([0, 1, 0, 0])
+      if (/C\+\+/.test(value)) return Float32Array.from([0, 0, 1, 0])
+      return Float32Array.from([0, 0, 0, 1])
+    }
+    const { service, repository, sessions, vectors, embeddings } = await fixture([
+      JSON.stringify({
+        session_summary: '复盘',
+        weak_points: [
+          { point: '全局解释器锁', topic: 'python', score: 3 },
+          { point: 'C++ 基础', topic: 'lang', score: 4 },
+        ],
+        strong_points: [], behavior_signals: [], avg_score: 4,
+      }),
+    ])
+    let failUpdate = true
+    embeddings.embed = async (ctx, texts) => {
+      if (failUpdate && ctx.requestId.includes('profile-update')) throw new Error('offline')
+      return texts.map(customEmbed)
+    }
+    const initial = defaultProfile()
+    initial.weak_points = [
+      {
+        point: 'GIL 机制', topic: 'python', first_seen: day(1), last_seen: day(1), times_seen: 2,
+        archived: true, archived_at: day(2), archived_reason: 'superseded_by_consolidation',
+        history: [{ date: day(2), event: 'archived', reason: 'superseded by consolidation: 旧规律' }],
+      },
+      { point: 'C# 基础', topic: 'lang', source: 'session', first_seen: day(1), last_seen: day(1), times_seen: 1 },
+    ]
+    await repository.save('user-a', initial)
+    try {
+      const s = reviewedSession({ session_id: 'legacy-and-symbols', topic: null, created_at: day(5), questions: [], scores: [] })
+      expect((await service.afterReview({ userId: 'user-a', session: s })).needsRetry).toBeTrue()
+      const afterFail = await repository.load('user-a')
+      // Under deterministic exact fallback, C++ 基础 must NOT collapse into C# 基础.
+      expect(afterFail.weak_points.map(p => p.point)).toEqual(['GIL 机制', 'C# 基础', '全局解释器锁', 'C++ 基础'])
+
+      failUpdate = false
+      expect((await service.afterReview({ userId: 'user-a', session: s })).needsRetry).toBeFalse()
+      const merged = await repository.load('user-a')
+      expect(merged.weak_points.map(p => p.point)).toEqual(['GIL 机制', 'C# 基础', 'C++ 基础'])
+      const gil = merged.weak_points[0]!
+      expect(gil.archived).toBeFalse()
+      expect(gil.archived_reason).toBeUndefined()
+      expect(gil.source).toBeUndefined()
+      expect(gil.times_seen).toBe(3)
+      expect(gil.history).toContainEqual(expect.objectContaining({ event: 'unarchived' }))
+      // Backup merge with older archived copy keeps the unarchived state.
+      const restored = mergeProfiles(merged, initial)
+      expect(restored.weak_points.find(p => p.point === 'GIL 机制')?.archived).toBeFalse()
+      expect(restored.weak_points.find(p => p.point === 'C# 基础')?.source).toBe('session')
+    } finally { sessions.close(); vectors.close() }
   })
 })

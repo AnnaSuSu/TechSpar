@@ -202,9 +202,9 @@ export class RecordingService implements RecordingUseCases {
   private async updateProfile(session: InterviewSession, context: RequestContext): Promise<void> {
     if (!this.deps.profile.afterReview) return
     try {
-      await this.deps.profile.afterReview({ userId: session.user_id, session, context })
+      const result = await this.deps.profile.afterReview({ userId: session.user_id, session, context })
       await assertContextActive(context)
-      await this.deps.sessions.updateMeta(session.session_id, session.user_id, { profile_extract_failed: false })
+      await this.deps.sessions.updateMeta(session.session_id, session.user_id, { profile_extract_failed: Boolean(result?.needsRetry) })
     } catch {
       await assertContextActive(context)
       await this.deps.sessions.updateMeta(session.session_id, session.user_id, { profile_extract_failed: true })

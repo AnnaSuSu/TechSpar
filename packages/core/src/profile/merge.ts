@@ -1,5 +1,6 @@
 import type { CandidateProfile } from './model.ts'
 import { isObservedWeakPoint, normalizePredictionText, PREDICTION_CONFIRMED, PREDICTION_DISPROVED, PREDICTION_EXPIRED, predictionHistory, predictionKey, predictionLastSeen } from './predicted-weak-points.ts'
+import { pendingReconcileSessions } from './reconcile.ts'
 import { correctUnsupportedPraise, linkedScoreSessions, mergeReviewImprovement } from './review-evidence.ts'
 import { attributeLegacyReviews, legacyReviewSnapshot, legacySessionByDay, replayReviewSchedule } from './spaced-repetition.ts'
 
@@ -208,7 +209,7 @@ function mergeTopicMastery(local: CandidateProfile['topic_mastery'], archive: Ca
 
 export function mergeProfiles(local: CandidateProfile, archive: CandidateProfile): CandidateProfile {
   const output = clone(local) as CandidateProfile
-  const special = new Set(['weak_points', 'strong_points', 'behavior_signals', 'topic_mastery', 'stats', 'view_marker', 'updated_at', 'last_consolidation_at', '_pending_memory', '_linked_score_sessions'])
+  const special = new Set(['weak_points', 'strong_points', 'behavior_signals', 'topic_mastery', 'stats', 'view_marker', 'updated_at', 'last_consolidation_at', '_pending_memory', '_pending_reconcile_clear', '_linked_score_sessions'])
   for (const [key, value] of Object.entries(archive)) if (!special.has(key)) output[key] = mergeGeneric(output[key], value)
   // A pending snapshot and its extraction must travel together, never merge their entry arrays.
   for (const [sessionId, pending] of Object.entries(archive._pending_memory || {})) {
@@ -217,9 +218,10 @@ export function mergeProfiles(local: CandidateProfile, archive: CandidateProfile
     output._pending_memory ||= {}
     output._pending_memory[sessionId] = clone(pending)
   }
-  if (local._pending_memory) {
+  const pinnedLocalSessions = new Set([...Object.keys(local._pending_memory || {}), ...pendingReconcileSessions(local)])
+  if (pinnedLocalSessions.size) {
     const extractions = (output.session_extractions ||= {}) as Record<string, unknown>
-    for (const sessionId of Object.keys(local._pending_memory)) {
+    for (const sessionId of pinnedLocalSessions) {
       const original = (local.session_extractions as Record<string, unknown> | undefined)?.[sessionId]
       if (original !== undefined) extractions[sessionId] = clone(original)
     }
