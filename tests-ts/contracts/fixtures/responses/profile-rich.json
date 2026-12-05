@@ -56,6 +56,14 @@
       "topic": "typescript",
       "source": "predicted",
       "improved": false,
+      "last_seen": "2020-01-01T00:00:00Z",
+      "archived": true,
+      "archived_reason": "predicted_expired"
+    },
+    {
+      "point": "旧版泛型练习",
+      "topic": "typescript",
+      "improved": false,
       "archived": false
     },
     {
@@ -164,7 +172,7 @@
       "next_review": "2000-01-01"
     },
     {
-      "point": "容量规划",
+      "point": "旧版泛型练习",
       "topic": "typescript"
     }
   ],

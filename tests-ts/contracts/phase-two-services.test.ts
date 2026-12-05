@@ -185,6 +185,24 @@ describe('real services through HTTP and SQLite', () => {
     expect<unknown>((await h.repository.load('user-b')).view_marker).toEqual(fixture.view_marker)
   })
 
+  test('projects expired predictions on GET without modifying storage or scheduling predictions for review', async () => {
+    const h = await setup()
+    const profile = await h.repository.load('user-a')
+    const daysAgo = (days: number) => new Date(Date.now() - days * 86400000).toISOString()
+    const expired = { topic: '后端岗', point: '容量规划', source: 'predicted', archived: false, last_seen: daysAgo(31) }
+    const active = { ...expired, point: '分片策略', last_seen: daysAgo(29) }
+    const observed = { point: '旧版观察', topic: 'typescript', source: 'session' }
+    profile.weak_points = [expired, active, observed]
+    await h.repository.save('user-a', profile)
+    const response = CandidateProfileResponseSchema.parse(await json(await h.request('/api/profile')))
+    expect(response.weak_points).toEqual([
+      expect.objectContaining({ ...expired, archived: true, archived_reason: 'predicted_expired' }), active, observed,
+    ])
+    expect(response.due_reviews).toEqual([{ point: observed.point, topic: observed.topic }])
+    expect(await json(await h.request('/api/profile/due-reviews'))).toEqual([observed])
+    expect((await h.repository.load('user-a')).weak_points).toEqual([expired, active, observed])
+  })
+
   test('returns the whole updated pattern for all feedback verdicts', async () => {
     const h = await setup()
     const fixture = await loadResponseFixture('profile-rich.json') as CandidateProfile

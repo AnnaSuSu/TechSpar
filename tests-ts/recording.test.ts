@@ -21,6 +21,9 @@ afterEach(async () => { while (directories.length) await rm(directories.pop()!, 
 
 const context: RequestContext = { requestId: 'recording-test', userId: 'user-a', signal: new AbortController().signal }
 
+const evaluationSummary: CandidateProfilePort['summary'] = async (_userId, _topic, _query, options) =>
+  options?.includePredictions === false ? '已观察知识点' : '未经验证的预测'
+
 class Replies implements TextGenerationUseCases {
   calls: ChatMessage[][] = []
   constructor(private readonly replies: string[]) {}
@@ -121,7 +124,7 @@ describe('recording review', () => {
     }
     let profileWrites = 0
     const profile: CandidateProfilePort = {
-      async summary() { return '历史画像' }, async targetRole() { return '' }, async updateTargetRole() {},
+      summary: evaluationSummary, async targetRole() { return '' }, async updateTargetRole() {},
       async afterReview({ session }) { profileWrites += 1; expect(session.status).toBe('reviewed'); return {} },
     }
     const ai = new Replies([
@@ -133,6 +136,7 @@ describe('recording review', () => {
     expect(queued).toHaveLength(1)
     expect(await sessions.get('recording-1', 'user-a')).toMatchObject({ mode: 'recording', status: 'reviewing', meta: { recording_mode: 'dual', company: '示例公司' } })
     await service.runAnalysisTask(task('recording-1'))
+    expect(ai.calls[1]![1]!.content).toContain('已观察知识点')
     const reviewed = await sessions.get('recording-1', 'user-a')
     expect(reviewed?.questions[0]?.topic).toBe('js')
     expect(reviewed).toMatchObject({ status: 'reviewed', scores: [{ question_id: 1, score: 8, difficulty: 3 }] })
@@ -146,11 +150,12 @@ describe('recording review', () => {
     const path = await databasePath()
     const sessions = new BunInterviewSessionRepository(path); sessions.initialize()
     const tasks: PersistentTaskDispatcher = { async enqueue(input) { return task(input.taskId) }, async get() { return undefined } }
-    const profile: CandidateProfilePort = { async summary() { return '' }, async targetRole() { return '' }, async updateTargetRole() {} }
+    const profile: CandidateProfilePort = { summary: evaluationSummary, async targetRole() { return '' }, async updateTargetRole() {} }
     const ai = new Replies([JSON.stringify({ topics_covered: [{ id: 1, topic: 'RAG', score: 6, assessment: '方向正确' }], overall: { avg_score: 6, summary: '需要补充评估指标', new_weak_points: [] } })])
     const service = new RecordingService({ sessions, tasks, ids: { next: () => 'recording-2' }, ai, profile, transcription: { async transcribe() { return '' } } })
     await service.analyze(context, { transcript: '我介绍一下 RAG。', recording_mode: 'solo' })
     await service.runAnalysisTask(task('recording-2'))
+    expect(ai.calls[0]![1]!.content).toContain('已观察知识点')
     expect(await sessions.get('recording-2', 'user-a')).toMatchObject({ status: 'reviewed', questions: [], overall: { avg_score: 6, topics_covered: [{ topic: 'RAG' }] } })
     sessions.close()
   })

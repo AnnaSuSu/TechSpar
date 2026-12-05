@@ -74,6 +74,8 @@ export const EVIDENCE_TYPES = [
   { key: "weak", label: "待改进", tone: "destructive" },
   { key: "strong", label: "强项", tone: "success" },
   { key: "improved", label: "已改善", tone: "blue" },
+  { key: "pattern", label: "跨会话规律" },
+  { key: "predicted", label: "待验证（JD 预测）" },
 ];
 
 export const PERFORMANCE_DIMENSIONS = {

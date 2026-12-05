@@ -167,7 +167,7 @@ export class RecordingService implements RecordingUseCases {
         const qa = questions.map((question, index) => `### Q${question.id} (${question.focus_area || ''})\n**题目**: ${question.question}\n**回答**: ${answers[index]?.answer || ''}`).join('\n\n')
         const evaluated = await this.evaluate(
           request, '你是面试评估引擎。只返回 JSON，不要其他内容。',
-          fill(RECORDING_DUAL_EVAL_PROMPT, { qa_pairs: qa, profile_summary: await this.deps.profile.summary(session.user_id) }) + contextSuffix(session.meta.company, session.meta.position),
+          fill(RECORDING_DUAL_EVAL_PROMPT, { qa_pairs: qa, profile_summary: await this.deps.profile.summary(session.user_id, undefined, undefined, { includePredictions: false }) }) + contextSuffix(session.meta.company, session.meta.position),
         )
         const validated = validateDualEvaluation(evaluated, new Set(questions.map((question) => String(question.id))))
         scores = validated.scores
@@ -177,7 +177,7 @@ export class RecordingService implements RecordingUseCases {
       } else {
         const evaluated = await this.evaluate(
           request, '你是录音评估引擎。只返回 JSON，不要其他内容。',
-          fill(RECORDING_SOLO_EVAL_PROMPT, { transcript, profile_summary: await this.deps.profile.summary(session.user_id) }) + contextSuffix(session.meta.company, session.meta.position),
+          fill(RECORDING_SOLO_EVAL_PROMPT, { transcript, profile_summary: await this.deps.profile.summary(session.user_id, undefined, undefined, { includePredictions: false }) }) + contextSuffix(session.meta.company, session.meta.position),
         )
         const validated = validateSoloEvaluation(evaluated)
         const topics = validated.topics

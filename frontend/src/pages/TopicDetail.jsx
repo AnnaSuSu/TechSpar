@@ -32,6 +32,7 @@ import {
 } from "@/components/ui/dialog";
 import PageContainer from "@/components/PageContainer";
 import ScorePill from "@/components/ScorePill";
+import { isActiveObservedWeakPoint, isKnowledgeAxis } from "./profile/derive";
 
 const MODE_BADGES = {
   resume: { text: "简历面试", variant: "default" },
@@ -136,7 +137,7 @@ export default function TopicDetail() {
     || "先把最近一次最低分题重新讲通，再继续新增题目。";
 
   const profileWeaknesses = (profile?.weak_points || [])
-    .filter((item) => item.topic === topic && !item.improved)
+    .filter((item) => item.topic === topic && isActiveObservedWeakPoint(item))
     .map((item) => ({
       point: item.point,
       count: item.times_seen || 1,
@@ -153,7 +154,7 @@ export default function TopicDetail() {
   const recurringWeaknesses = buildPointFrequency([...profileWeaknesses, ...sessionWeaknesses]).slice(0, 6);
 
   const profileStrengths = (profile?.strong_points || [])
-    .filter((item) => item.topic === topic)
+    .filter((item) => item.topic === topic && isKnowledgeAxis(item))
     .map((item) => ({
       point: item.point,
       count: item.times_seen || 1,

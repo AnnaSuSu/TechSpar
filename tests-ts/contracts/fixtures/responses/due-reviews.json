@@ -32,9 +32,8 @@
     }
   },
   {
-    "point": "容量规划",
+    "point": "旧版泛型练习",
     "topic": "typescript",
-    "source": "predicted",
     "improved": false,
     "archived": false
   }

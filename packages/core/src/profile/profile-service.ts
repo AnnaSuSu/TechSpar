@@ -9,6 +9,7 @@ import type { TopicMap } from '../knowledge/model.ts'
 import { fill } from '../interview/prompts.ts'
 import { defaultProfile, type CandidateProfile, type PendingProfileMemory, type ProfileViewMarker, type RetrospectiveResult, type WeakPoint } from './model.ts'
 import { salience } from './prompt-profile.ts'
+import { archiveExpiredPredictions, isActiveObservedWeakPoint, isActivePrediction, isObservedWeakPoint, normalizePointText as normalized, PREDICTION_CONFIRMED, PREDICTION_DISPROVED, PREDICTION_EXPIRED, predictionHistory, predictionKey } from './predicted-weak-points.ts'
 import { decisiveScore, replayReviewSchedule } from './spaced-repetition.ts'
 import { correctUnsupportedPraise, linkedScoreSessions, preserveLegacyImprovement, reviewDecision, reviewEvidenceDate } from './review-evidence.ts'
 import type { ProfileDependencies, ProfileMemorySearchResult, ProfileUseCases } from './ports.ts'
@@ -195,8 +196,6 @@ function trimExtractions(profile: CandidateProfile): void {
   for (const stale of completed.slice(0, -100)) delete extractions[stale]
 }
 
-function normalized(value: string): string { return value.toLocaleLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '') }
-
 function cosine(left: Float32Array | undefined, right: Float32Array | undefined): number {
   if (!left || !right || left.length !== right.length || !left.length) return -1
   let dot = 0; let leftNorm = 0; let rightNorm = 0
@@ -224,6 +223,31 @@ function unarchive(point: WeakPoint, now: string): void {
   delete point.archived_at
   delete point.archived_reason
   history(point).push({ date: now, event: 'unarchived' })
+}
+
+function confirmPrediction(point: WeakPoint, prediction: WeakPoint, topic: string, now: string): void {
+  const entries = predictionHistory(prediction.history)
+  const role = prediction.topic
+  if (point === prediction) {
+    point.history = entries
+    if (point.archived) unarchive(point, now)
+    Object.assign(point, { source: 'observed', topic, archived: false, improved: false, first_seen: now, last_seen: now, times_seen: 0, sr: {} })
+    delete point.improved_at
+    delete point.sr_baseline
+  } else {
+    history(point).push(...entries)
+  }
+  history(point).push({ date: now, event: PREDICTION_CONFIRMED, role, prediction: prediction.point })
+}
+
+function applyPredictionScore(point: WeakPoint, score: ScoredObservation, sessionId: string, date: string, now: string): void {
+  if (point.archived && score.score >= 5) return
+  const entries = history(point)
+  if (entries.some(entry => entry?.session_id === sessionId)) return
+  entries.push({ date, event: 'prediction_reviewed', session_id: sessionId, score: score.score, evidence: score.evidence })
+  if (!point.archived && score.score >= 8) {
+    Object.assign(point, { archived: true, archived_at: now, archived_reason: PREDICTION_DISPROVED })
+  }
 }
 
 function supportingTexts(pattern: WeakPoint): string[] {
@@ -351,7 +375,7 @@ type ReviewEvidence = {
 
 function applyReviewEvidence(point: WeakPoint, { extracted, scored, strength }: ReviewEvidence, sessionId: string, date: string, now: string, scoredSessions: ReadonlySet<string>): void {
   const entries = history(point)
-  if (entries.some(entry => entry?.session_id === sessionId)) return
+  if (entries.some(entry => entry?.session_id === sessionId && !entry.prediction_only)) return
   preserveLegacyImprovement(point, entries)
 
   const review = scored ?? extracted
@@ -499,6 +523,14 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
 
   private async profile(userId: string): Promise<CandidateProfile> { return hydrate(await this.deps.repository.load(userId)) }
 
+  private updateProfile<T>(userId: string, mutate: (profile: CandidateProfile, now: string) => T | Promise<T>): Promise<T> {
+    return this.deps.repository.update(userId, (profile) => {
+      const now = new Date().toISOString()
+      archiveExpiredPredictions(profile.weak_points, now)
+      return mutate(profile, now)
+    })
+  }
+
   private context(userId: string, operation: string, parent?: RequestContext): RequestContext {
     return { ...parent, requestId: `profile:${operation}:${userId}`, userId, signal: parent?.signal || new AbortController().signal }
   }
@@ -566,7 +598,7 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
       entries: entries.map((entry, index) => ({ ...entry, sessionId, embedding: vectors[index]!, createdAt: pending.createdAt })),
     })
     // A crash before this acknowledgement is safe: the next attempt replaces the same session.
-    await this.deps.repository.update(userId, async profile => {
+    await this.updateProfile(userId, async profile => {
       await assertContextActive(context)
       delete profile._pending_memory?.[sessionId]
       if (!Object.keys(profile._pending_memory || {}).length) delete profile._pending_memory
@@ -584,33 +616,61 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
   async get(context: RequestContext): Promise<CandidateProfile> {
     const userId = id(context)
     const profile = await this.profile(userId)
+    // This is a response projection. Keep the stored prediction available for
+    // renewal and archive synchronization until the next write.
+    const weakPoints = profile.weak_points.map(point => ({ ...point }))
+    archiveExpiredPredictions(weakPoints, new Date().toISOString())
     const { _pending_memory: _, _linked_score_sessions: _scored, ...publicProfile } = profile
-    return { ...publicProfile, due_reviews: (await this.dueReviews(context)).map((point) => ({ point: point.point, topic: point.topic, next_review: object(point.sr).next_review })) }
+    return { ...publicProfile, weak_points: weakPoints, due_reviews: this.dueWeakPoints(weakPoints).map((point) => ({ point: point.point, topic: point.topic, next_review: object(point.sr).next_review })) }
   }
 
   async targetRole(userId: string): Promise<string> { return (await this.profile(userId)).target_role || '' }
   async updateTargetRole(userId: string, role: string): Promise<void> {
     const value = role.trim(); if (!value) return
-    await this.deps.repository.update(userId, (profile) => { profile.target_role = value })
+    await this.updateProfile(userId, (profile) => { profile.target_role = value })
   }
 
   async addPredictedWeakPoints(input: { userId: string; topic: string; points: string[] }): Promise<void> {
-    const now = new Date().toISOString()
-    await this.deps.repository.update(input.userId, (profile) => {
+    await this.updateProfile(input.userId, (profile, now) => {
+      const observed = new Set(profile.weak_points.filter(point => isObservedWeakPoint(point) && !point.archived).map(point => normalized(point.point)))
+      const predictions = new Map<string, WeakPoint[]>()
+      for (const point of profile.weak_points) {
+        if (point.source !== 'predicted') continue
+        const key = predictionKey(point.topic, point.point)
+        const copies = predictions.get(key) ?? []
+        copies.push(point)
+        predictions.set(key, copies)
+      }
+      const processed = new Set<string>()
       for (const raw of input.points) {
-        const point = raw.trim(); if (!point) continue
-        const existing = profile.weak_points.find((item) => item.point === point && item.topic === input.topic && !item.archived)
-        if (existing) { existing.last_seen = now; existing.times_seen = Number(existing.times_seen || 1) + 1 }
-        else profile.weak_points.push({ point, topic: input.topic, source: 'predicted', first_seen: now, last_seen: now, times_seen: 1, improved: false })
+        const point = raw.trim()
+        const identity = normalized(point)
+        const key = predictionKey(input.topic, point)
+        if (!identity || observed.has(identity) || processed.has(key)) continue
+        processed.add(key)
+        const copies = predictions.get(key) ?? []
+        if (copies.some(item => item.archived_reason === PREDICTION_DISPROVED)) continue
+        const existing = copies.find(item => !item.archived) ?? copies.find(item => item.archived_reason === PREDICTION_EXPIRED)
+        if (existing) {
+          if (existing.archived) unarchive(existing, now)
+          existing.last_seen = now
+        } else {
+          profile.weak_points.push({ point, topic: input.topic.trim(), source: 'predicted', first_seen: now, last_seen: now, times_seen: 1, improved: false, archived: false })
+        }
       }
     })
   }
 
-  async summary(userId: string, topic?: string, memoryQuery?: string): Promise<string> {
+  async summary(userId: string, topic?: string, memoryQuery?: string, options?: { includePredictions?: boolean }): Promise<string> {
     const profile = await this.profile(userId)
     const parts: string[] = []
-    const weak = profile.weak_points.filter((point) => point.source !== 'consolidated' && !point.improved && !point.archived && point.axis !== 'performance' && (!topic || point.topic === topic)).sort((a, b) => salience(b) - salience(a)).slice(0, topic ? 10 : 6)
+    const weak = profile.weak_points.filter((point) => isActiveObservedWeakPoint(point) && (!topic || point.topic === topic)).sort((a, b) => salience(b) - salience(a)).slice(0, topic ? 10 : 6)
     if (weak.length) parts.push(`已知知识薄弱点：${weak.map((point) => point.point).join('、')}`)
+    if (!topic && options?.includePredictions !== false) {
+      const now = Date.now()
+      const predicted = profile.weak_points.filter(point => isActivePrediction(point, now)).sort((a, b) => salience(b) - salience(a)).slice(0, 3)
+      if (predicted.length) parts.push(`待验证（JD 预测）\n以下为尚未证实的岗位假设。\n${predicted.map(point => `- ${point.topic || '未标注岗位'}：${point.point}`).join('\n')}`)
+    }
     const consolidated = profile.weak_points.filter((point) => point.source === 'consolidated' && !point.improved && !point.archived).sort((a, b) => Number(b.confidence || 0.7) - Number(a.confidence || 0.7)).slice(0, 3)
     if (consolidated.length) parts.push(`跨会话规律：\n${consolidated.map((point) => `- ${point.point}`).join('\n')}`)
     const strong = [...profile.strong_points].sort((a, b) => String(b.first_seen || '').localeCompare(String(a.first_seen || ''))).slice(0, 5)
@@ -621,8 +681,7 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
     if (topic) {
       const mastery = profile.topic_mastery[topic]
       if (mastery) parts.push(`${topic} 掌握度：${mastery.score ?? Number(mastery.level || 0) * 20}/100 — ${mastery.notes || ''}`)
-      const today = new Date().toISOString().slice(0, 10)
-      const due = profile.weak_points.filter((point) => point.topic === topic && point.source !== 'consolidated' && !point.improved && !point.archived && point.axis !== 'performance' && String(object(point.sr).next_review || '2000-01-01') <= today).sort((left, right) => Number(object(left.sr).ease_factor || 2.5) - Number(object(right.sr).ease_factor || 2.5)).slice(0, 5)
+      const due = this.dueWeakPoints(profile.weak_points, topic).slice(0, 5)
       if (due.length) parts.push(`本轮到期复习：${due.map((point) => point.point).join('、')}`)
       const query = [
         `检索有助于本轮专项训练的历史表现。训练主题：${topic}`,
@@ -648,8 +707,8 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
   }
 
   async viewed(context: RequestContext): Promise<ProfileViewMarker> {
-    return this.deps.repository.update(id(context), (profile) => {
-      const marker = { at: new Date().toISOString(), total_sessions: Number(profile.stats?.total_sessions || 0), topic_scores: Object.fromEntries(Object.entries(profile.topic_mastery || {}).map(([topic, mastery]) => [topic, Number(mastery.score ?? Number(mastery.level || 0) * 20)])) }
+    return this.updateProfile(id(context), (profile, now) => {
+      const marker = { at: now, total_sessions: Number(profile.stats?.total_sessions || 0), topic_scores: Object.fromEntries(Object.entries(profile.topic_mastery || {}).map(([topic, mastery]) => [topic, Number(mastery.score ?? Number(mastery.level || 0) * 20)])) }
       profile.view_marker = marker
       return marker
     })
@@ -657,10 +716,10 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
 
   async feedback(context: RequestContext, point: string, verdict: string): Promise<WeakPoint> {
     if (!point.trim() || !['accurate', 'inaccurate', 'acknowledged'].includes(verdict)) throw new AppError('需要 point 和 verdict (accurate|inaccurate|acknowledged)', 400)
-    const updated = await this.deps.repository.update(id(context), (profile) => {
+    const updated = await this.updateProfile(id(context), (profile, now) => {
       const target = profile.weak_points.find((item) => item.source === 'consolidated' && item.point === point && !item.archived)
       if (!target) return undefined
-      const now = new Date().toISOString(); target.user_acknowledged = true
+      target.user_acknowledged = true
       const confidence = Number(target.confidence || 0.7)
       const history = Array.isArray(target.history) ? target.history : []
       target.history = history
@@ -680,8 +739,12 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
   }
 
   async dueReviews(context: RequestContext, topic?: string): Promise<WeakPoint[]> {
+    return this.dueWeakPoints((await this.profile(id(context))).weak_points, topic)
+  }
+
+  private dueWeakPoints(points: WeakPoint[], topic?: string): WeakPoint[] {
     const today = new Date().toISOString().slice(0, 10)
-    return (await this.profile(id(context))).weak_points.filter((point) => !point.improved && !point.archived && point.source !== 'consolidated' && point.axis !== 'performance' && (!topic || point.topic === topic) && String(object(point.sr).next_review || '2000-01-01') <= today).sort((a, b) => Number(object(a.sr).ease_factor || 2.5) - Number(object(b.sr).ease_factor || 2.5))
+    return points.filter((point) => isActiveObservedWeakPoint(point) && (!topic || point.topic === topic) && String(object(point.sr).next_review || '2000-01-01') <= today).sort((a, b) => Number(object(a.sr).ease_factor || 2.5) - Number(object(b.sr).ease_factor || 2.5))
   }
 
   async topicHistory(context: RequestContext, topic: string) { return this.deps.sessions.reviewedByTopic(id(context), topic) }
@@ -708,13 +771,13 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
     const retrospective = (await this.deps.ai.complete(context, [{ role: 'system', content: '你是面试教练。用 Markdown 生成回顾报告。' }, { role: 'user', content: fill(RETROSPECTIVE_PROMPT, { topic_name: topicName, mastery: `${mastery.score ?? Number(mastery.level || 0) * 20}/100 — ${mastery.notes || ''}`, history }) }])).trim()
     if (context.signal.aborted) throw context.signal.reason || new Error('Task lease was lost')
     const at = new Date().toISOString()
-    await this.deps.repository.update(task.user_id, (value) => { (value.topic_mastery[topic] ||= {}).retrospective = retrospective; value.topic_mastery[topic]!.retrospective_at = at })
+    await this.updateProfile(task.user_id, (value) => { (value.topic_mastery[topic] ||= {}).retrospective = retrospective; value.topic_mastery[topic]!.retrospective_at = at })
     return { topic, topic_name: topicName, retrospective, retrospective_at: at, session_count: sessions.length }
   }
 
   private async consolidate(userId: string, now: string, context: RequestContext): Promise<void> {
     const profile = await this.profile(userId)
-    const active = profile.weak_points.filter((point) => (point.source || 'observed') === 'observed' && point.axis !== 'performance' && !point.improved && !point.archived)
+    const active = profile.weak_points.filter(isActiveObservedWeakPoint)
     if (active.length < CONSOLIDATION_MIN_ACTIVE || new Set(active.map((point) => point.topic).filter(Boolean)).size < 2) return
     const last = Date.parse(profile.last_consolidation_at || '')
     if (Number.isFinite(last) && Date.now() - last < CONSOLIDATION_COOLDOWN_MS) return
@@ -728,10 +791,10 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
       patterns = validateConsolidation(parsed, active)
     } catch { await assertContextActive(context); return }
 
-    await this.deps.repository.update(userId, async (current) => {
+    await this.updateProfile(userId, async (current) => {
       await assertContextActive(context)
       prepare(current)
-      const inside = current.weak_points.filter((point) => (point.source || 'observed') === 'observed' && point.axis !== 'performance' && !point.improved && !point.archived)
+      const inside = current.weak_points.filter(isActiveObservedWeakPoint)
       for (const raw of patterns) {
         const pattern = object(raw); const statement = text(pattern.statement)
         const indexes = Array.isArray(pattern.supporting_wp_indices) ? [...new Set(pattern.supporting_wp_indices.filter((value): value is number => Number.isInteger(value) && value >= 0))] : []
@@ -806,16 +869,7 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
       const [knownTopic] = knownTopics
       const scoped = !fixedTopic && knownTopic ? candidates.filter(entry => storedTopic(entry) === knownTopic) : candidates
       const index = bestTextMatch(query, scoped.map(entry => entry.text), vectors, threshold)
-      if (index === undefined) {
-        if (fixedTopic || !knownTopic) return undefined
-        // Job predictions carry a role, not a knowledge domain. Only fall
-        // back to one when no in-domain observation matched.
-        const predictions = candidates.filter(entry => entry.target.source === 'predicted' && !owners.has(text(entry.target.topic)))
-        const exact = predictions.filter(entry => normalized(entry.text) === normalized(query))
-        const matching = exact.length ? exact : predictions.filter(entry => cosine(vectors.get(query), vectors.get(entry.text)) >= threshold)
-        const targets = new Set(matching.map(entry => entry.target))
-        return targets.size === 1 ? matching[0]!.target : undefined
-      }
+      if (index === undefined) return undefined
       const match = scoped[index]!
       if (!fixedTopic && !knownTopic) {
         const name = normalized(match.text)
@@ -832,13 +886,12 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
       return match.target
     }
 
-    const applied = await this.deps.repository.update(input.userId, async (profile) => {
+    const applied = await this.updateProfile(input.userId, async (profile, now) => {
       await assertContextActive(context)
       // The initial load happens before LLM/embedding I/O; recheck under the repository lock.
       const existing = object(object(profile.session_extractions)[input.session.session_id])
       if (Object.hasOwn(object(profile.session_extractions), input.session.session_id)) return { extraction: existing, pending: profile._pending_memory?.[input.session.session_id] }
       prepare(profile)
-      const now = new Date().toISOString()
       const evidenceDate = reviewEvidenceDate(input.session, now)
       const scoredSessions = linkedScoreSessions(profile)
       if (observations.length) scoredSessions.add(input.session.session_id)
@@ -849,23 +902,40 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
         evidence.set(point, current)
         return current
       }
-      const knowledgePoints = () => profile.weak_points.filter(point => point.source !== 'consolidated' && point.axis !== 'performance')
-      const inSessionTopic = (point: WeakPoint) => !fixedTopic || point.topic === fixedTopic || (point.source !== 'predicted' && owners.get(text(point.topic)) === fixedTopic)
+      const knowledgePoints = () => profile.weak_points.filter(point => isObservedWeakPoint(point) && (!fixedTopic || point.topic === fixedTopic || owners.get(text(point.topic)) === fixedTopic))
+      const role = text(input.session.meta.position)
+      const predictions = new Set(profile.weak_points.filter(point => point.source === 'predicted' && point.axis !== 'performance'))
+      function matchPrediction(query: string, candidates: WeakPoint[], threshold: number): WeakPoint | undefined {
+        const exact = candidates.filter(point => normalized(point.point) === normalized(query))
+        const matches = (exact.length ? exact : candidates)
+          .map(point => ({ point, similarity: exact.length ? 1 : cosine(vectors.get(query), vectors.get(point.point)) }))
+          .filter(match => match.similarity >= threshold)
+        const forRole = role ? matches.filter(({ point }) => predictionKey(point.topic, '') === predictionKey(role, '')) : []
+        const [best, next] = (forRole.length ? forRole : matches).sort((left, right) => right.similarity - left.similarity)
+        // A role is optional in training. Leave ambiguous matches pending
+        // until a later review supplies enough information.
+        return best && (!next || best.similarity - next.similarity > 1e-6) ? best.point : undefined
+      }
       const extractedNames: ReviewCandidate[] = []
+      const promoted = new Set<WeakPoint>()
       for (const item of weak) {
         const point = text(item.point)
         const extractedTopic = text(item.topic)
-        const knowledge = knowledgePoints()
-        let target = matchPoint(point, [extractedTopic], knowledge.filter(inSessionTopic).map(storedName), WEAK_POINT_SIMILARITY)
+        const topic = fixedTopic || owners.get(extractedTopic) || extractedTopic
+        let target = matchPoint(point, [extractedTopic], knowledgePoints().map(storedName), WEAK_POINT_SIMILARITY)
         if (target === null) continue
-        if (!target && fixedTopic) {
-          // Predicted entries store a job title. Preserve their extraction match
-          // without claiming an observation from a different knowledge domain.
-          const predictions = knowledge.filter(value => value.source === 'predicted' && (!owners.has(text(value.topic)) || owners.get(text(value.topic)) === fixedTopic))
-          target = matchPoint(point, [extractedTopic], predictions.map(storedName), WEAK_POINT_SIMILARITY)
+        const prediction = matchPrediction(point, [...predictions], WEAK_POINT_SIMILARITY)
+        if (prediction) {
+          if (!target) {
+            target = prediction
+            promoted.add(target)
+          }
+          confirmPrediction(target, prediction, topic, now)
+          predictions.delete(prediction)
+          if (target !== prediction) profile.weak_points = profile.weak_points.filter(item => item !== prediction)
         }
         if (!target) {
-          target = { ...item, point, topic: fixedTopic || owners.get(extractedTopic) || extractedTopic, source: text(item.source) || 'observed', first_seen: evidenceDate, times_seen: 0, improved: false, sr: {}, history: [] }
+          target = { ...item, point, topic, source: 'observed', first_seen: evidenceDate, times_seen: 0, improved: false, sr: {}, history: [] }
           profile.weak_points.push(target)
         }
         evidenceFor(target).extracted = { evidence: point, score: number(item.score) ?? overallScore }
@@ -874,17 +944,23 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
 
       // Score the stored name and each name used for it in this extraction.
       // This also links a legacy topic label to its questions for this review.
-      const candidates = knowledgePoints().filter(inSessionTopic)
+      const candidates = knowledgePoints()
       const scoreTargets = new Set([...candidates, ...evidence.keys()])
       const scoreCandidates = [...scoreTargets].map(storedName).concat(extractedNames)
+      const predictionCandidates = [...predictions]
+      const predictionScores = new Map<WeakPoint, ScoredObservation>()
       for (const observation of observations) {
         const target = matchPoint(observation.text, observation.domains, scoreCandidates, REVIEW_SIMILARITY)
-        if (!target) continue
-        const current = evidenceFor(target)
-        current.scored = decisiveScore(current.scored, observation)
+        if (target) {
+          const current = evidenceFor(target)
+          current.scored = decisiveScore(current.scored, observation)
+          continue
+        }
+        const prediction = matchPrediction(observation.text, predictionCandidates, REVIEW_SIMILARITY)
+        if (prediction) predictionScores.set(prediction, decisiveScore(predictionScores.get(prediction), observation))
       }
 
-      const unscoredCandidates = scoredSessions.has(input.session.session_id) ? [] : candidates.filter(point => !point.archived && point.source !== 'predicted').map(storedName)
+      const unscoredCandidates = scoredSessions.has(input.session.session_id) ? [] : candidates.filter(point => !point.archived).map(storedName)
       for (const item of strong) {
         const point = text(item.point); const topic = text(item.topic) || input.session.topic || ''
         const target = matchPoint(point, [topic], unscoredCandidates, REVIEW_SIMILARITY)
@@ -892,7 +968,11 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
         const strongMatch = bestTextMatch(point, profile.strong_points.map((value) => value.point), vectors, 0.8)
         if (strongMatch === undefined) profile.strong_points.push({ ...item, point, topic, first_seen: now })
       }
-      for (const [point, collected] of evidence) applyReviewEvidence(point, collected, input.session.session_id, evidenceDate, now, scoredSessions)
+      for (const [point, collected] of evidence) {
+        applyReviewEvidence(point, collected, input.session.session_id, evidenceDate, now, scoredSessions)
+        if (promoted.has(point)) point.first_seen = point.last_seen = now
+      }
+      for (const [point, score] of predictionScores) applyPredictionScore(point, score, input.session.session_id, evidenceDate, now)
 
       applyBehaviorOps(profile, Array.isArray(extraction!.behavior_signals) ? extraction!.behavior_signals : [], input.session.session_id, now)
       updateMastery(profile, input.session, extraction!, now)

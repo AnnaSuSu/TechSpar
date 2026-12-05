@@ -1,4 +1,5 @@
 import type { CandidateProfile, WeakPoint } from './model.ts'
+import { isActivePrediction, isObservedWeakPoint } from './predicted-weak-points.ts'
 
 const ITEM_TEXT_LIMIT = 180
 const TOPIC_NAME_LIMIT = 80
@@ -44,9 +45,13 @@ function masteryScore(entry: Record<string, unknown>): number | undefined {
 
 export function agentProfileView(profile: CandidateProfile) {
   const active = profile.weak_points.filter(point => !point.archived && !point.improved)
-  const weakPoints = active.filter(point => point.source !== 'consolidated' && point.axis !== 'performance')
+  const weakPoints = active.filter(isObservedWeakPoint)
     .sort((left, right) => salience(right) - salience(left))
     .slice(0, 5)
+  const now = Date.now()
+  const predictions = profile.weak_points.filter(point => isActivePrediction(point, now))
+    .sort((left, right) => salience(right) - salience(left))
+    .slice(0, 2)
   const patterns = active.filter(point => point.source === 'consolidated' && !wasLastFeedbackRefuted(point))
     .sort((left, right) => (right.confidence || 0.7) - (left.confidence || 0.7))
     .slice(0, 3)
@@ -68,6 +73,10 @@ export function agentProfileView(profile: CandidateProfile) {
   return {
     target_role: promptText(profile.target_role, ITEM_TEXT_LIMIT),
     weak_points: weakPoints.map(promptPoint),
+    ...(predictions.length && { predicted_weak_points: predictions.map(point => ({
+      point: promptText(point.point, 100),
+      topic: promptText(point.topic, 48),
+    })) }),
     cross_session_patterns: patterns.map(point => promptText(point.point, ITEM_TEXT_LIMIT)),
     strong_points: strengths.map(promptPoint),
     negative_behavior_signals: behaviors.map(signal => promptText(signal.description, ITEM_TEXT_LIMIT)).filter(Boolean),

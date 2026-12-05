@@ -69,7 +69,7 @@ export interface PersistentTaskDispatcher {
 }
 
 export interface CandidateProfilePort {
-  summary(userId: string, topic?: string, memoryQuery?: string): Promise<string>
+  summary(userId: string, topic?: string, memoryQuery?: string, options?: { includePredictions?: boolean }): Promise<string>
   targetRole(userId: string): Promise<string>
   updateTargetRole(userId: string, role: string): Promise<void>
   afterReview?(input: { userId: string; session: InterviewSession; context?: RequestContext }): Promise<Record<string, unknown> | undefined>

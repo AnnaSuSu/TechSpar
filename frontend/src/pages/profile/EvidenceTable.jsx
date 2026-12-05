@@ -18,7 +18,7 @@ function lastPatternFeedback(item) {
   return latest?.event;
 }
 
-export default function EvidenceTable({ weakItems, strongItems, improvedItems, onPatternUpdated }) {
+export default function EvidenceTable({ weakItems, strongItems, improvedItems, patternItems, predictedItems, onPatternUpdated }) {
   const [typeFilter, setTypeFilter] = useState(EVIDENCE_TYPE_ALL);
   const [topicFilter, setTopicFilter] = useState(EVIDENCE_TYPE_ALL);
   const [expanded, setExpanded] = useState(false);
@@ -40,23 +40,23 @@ export default function EvidenceTable({ weakItems, strongItems, improvedItems, o
     ...weakItems.map((item) => ({ ...item, _type: "weak" })),
     ...strongItems.map((item) => ({ ...item, _type: "strong" })),
     ...improvedItems.map((item) => ({ ...item, _type: "improved" })),
+    ...patternItems.map((item) => ({ ...item, _type: "pattern" })),
+    ...predictedItems.map((item) => ({ ...item, _type: "predicted" })),
   ];
 
-  const topics = [...new Set(allItems.map((item) => item.topic).filter(Boolean))].sort();
+  const hasDomain = (item) => item._type !== "predicted" && item._type !== "pattern";
+  const topics = [...new Set(allItems.filter(hasDomain).map((item) => item.topic).filter(Boolean))].sort();
 
   const filtered = allItems.filter((item) => {
     if (typeFilter !== EVIDENCE_TYPE_ALL && item._type !== typeFilter) return false;
-    if (topicFilter !== EVIDENCE_TYPE_ALL && item.topic !== topicFilter) return false;
+    if (topicFilter !== EVIDENCE_TYPE_ALL && (!hasDomain(item) || item.topic !== topicFilter)) return false;
     return true;
   });
 
   const visible = expanded ? filtered : filtered.slice(0, LIMIT);
   const hasMore = filtered.length > LIMIT;
-  const typeCounts = { weak: weakItems.length, strong: strongItems.length, improved: improvedItems.length };
-  const dotColor = { weak: "bg-red/80", strong: "bg-green/80", improved: "bg-info/80" };
-  // source="predicted" 是 Copilot JD 分析预测的坑,还没在实际回答中暴露过,
-  // 必须和 observed 区分展示,否则用户会以为自己真的答砸过
-  const isPredicted = (item) => item.source === "predicted";
+  const typeCounts = { weak: weakItems.length, strong: strongItems.length, improved: improvedItems.length, pattern: patternItems.length, predicted: predictedItems.length };
+  const dotColor = { weak: "bg-red/80", strong: "bg-green/80", improved: "bg-info/80", predicted: "bg-info/70", pattern: "bg-primary" };
 
   return (
     <div className="mt-5 space-y-3">
@@ -71,6 +71,7 @@ export default function EvidenceTable({ weakItems, strongItems, improvedItems, o
               key={key}
               onClick={() => {
                 setTypeFilter(key);
+                if (key === "predicted" || key === "pattern") setTopicFilter(EVIDENCE_TYPE_ALL);
                 setExpanded(false);
               }}
               className={cn(
@@ -86,7 +87,7 @@ export default function EvidenceTable({ weakItems, strongItems, improvedItems, o
           );
         })}
 
-        {topics.length > 1 && (
+        {topics.length > 1 && typeFilter !== "predicted" && typeFilter !== "pattern" && (
           <>
             <div className="w-px h-6 bg-border self-center mx-1" />
             {topics.map((topic) => {
@@ -136,13 +137,13 @@ export default function EvidenceTable({ weakItems, strongItems, improvedItems, o
                   <span
                     className={cn(
                       "w-2 h-2 rounded-full shrink-0",
-                      isConsolidated ? "bg-primary" : isPredicted(item) ? "bg-info/70" : dotColor[item._type]
+                      dotColor[item._type]
                     )}
                   />
                   <span className={cn("flex-1 min-w-0 truncate", item._type === "improved" && "line-through")}>
                     {item.point}
                   </span>
-                  {isPredicted(item) && (
+                  {item._type === "predicted" && (
                     <Badge
                       variant="secondary"
                       className="shrink-0 text-[10px] bg-info/12 text-info border-info/30"
@@ -162,7 +163,7 @@ export default function EvidenceTable({ weakItems, strongItems, improvedItems, o
                   {item.topic && !isConsolidated && (
                     <Badge variant="outline" className="shrink-0 text-[11px]">{item.topic}</Badge>
                   )}
-                  {item._type === "weak" && !isConsolidated && (item.times_seen || 1) > 1 && (
+                  {item._type === "weak" && (item.times_seen || 1) > 1 && (
                     <span className="shrink-0 text-xs text-dim">{item.times_seen}次</span>
                   )}
                   <span className="shrink-0 text-xs text-dim w-12 text-right">
@@ -187,7 +188,7 @@ export default function EvidenceTable({ weakItems, strongItems, improvedItems, o
                   </div>
                 )}
 
-                {isConsolidated && item._type === "weak" && (
+                {isConsolidated && (
                   <div className="mt-2 ml-5 flex items-center gap-2">
                     {lastFeedback === "user_confirmed" || (!lastFeedback && item.user_acknowledged) ? (
                       <span className="text-[11px] text-dim/70">✓ 已确认</span>
