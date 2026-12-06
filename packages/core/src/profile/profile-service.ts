@@ -4,6 +4,7 @@ import { parseJsonResponse } from '../kernel/json.ts'
 import { enumValue, finiteNumber, objectArray, record, requiredText, textValue, StructuredOutputError } from '../kernel/structured-output.ts'
 import { STRUCTURED_CHAT_OPTIONS } from '../provider/ports.ts'
 import type { AfterReviewResult, CandidateProfilePort } from '../interview/ports.ts'
+import { hasSavedResumeOverall, resumeOverall } from '../interview/structured-review.ts'
 import type { InterviewSession, TaskRecord } from '../interview/model.ts'
 import type { TopicMap } from '../knowledge/model.ts'
 import { fill } from '../interview/prompts.ts'
@@ -695,11 +696,19 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
     const others = ready.filter(sessionId => sessionId !== currentSessionId)
     const includeCurrent = !skipCurrent && ready.includes(currentSessionId)
     if (!others.length && !includeCurrent) return false
+    const extractions = object(snapshot.session_extractions)
     const cleared: string[] = []
     let anyFailed = false
-    for (const sessionId of others) {
+    const clearWhenReady = async (sessionId: string) => {
       await assertContextActive(context)
       try {
+        const metrics = resumeOverall(object(extractions[sessionId]))
+        if (metrics.avg_score !== undefined || metrics.dimension_scores) {
+          // Resume metrics are written by the interview service after the profile is committed.
+          const session = await this.deps.sessions.get(sessionId, userId)
+          if (session?.mode === 'resume' && !hasSavedResumeOverall(session.overall, metrics)) return
+          await assertContextActive(context)
+        }
         await this.deps.sessions.updateMeta(sessionId, userId, { profile_extract_failed: false })
         cleared.push(sessionId)
       } catch {
@@ -707,16 +716,8 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
         anyFailed = true
       }
     }
-    if (includeCurrent && !anyFailed) {
-      await assertContextActive(context)
-      try {
-        await this.deps.sessions.updateMeta(currentSessionId, userId, { profile_extract_failed: false })
-        cleared.push(currentSessionId)
-      } catch {
-        await assertContextActive(context)
-        anyFailed = true
-      }
-    }
+    for (const sessionId of others) await clearWhenReady(sessionId)
+    if (includeCurrent && !anyFailed) await clearWhenReady(currentSessionId)
     if (cleared.length) {
       const clearedSet = new Set(cleared)
       await this.updateProfile(userId, async (profile) => {

@@ -1,5 +1,25 @@
 import { finiteNumber, record, requiredText, stringArray, textValue, StructuredOutputError } from '../kernel/structured-output.ts'
 
+type ResumeOverall = { avg_score?: number; dimension_scores?: Record<string, number> }
+
+export function resumeOverall(value: Record<string, unknown> = {}): ResumeOverall {
+  const output: ResumeOverall = {}
+  if (typeof value.avg_score === 'number' && Number.isFinite(value.avg_score)) output.avg_score = value.avg_score
+  const raw = value.dimension_scores
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    const dimensions = Object.fromEntries(Object.entries(raw).filter((entry): entry is [string, number] =>
+      typeof entry[1] === 'number' && Number.isFinite(entry[1])))
+    if (Object.keys(dimensions).length) output.dimension_scores = dimensions
+  }
+  return output
+}
+
+export function hasSavedResumeOverall(saved: Record<string, unknown>, expected: ResumeOverall): boolean {
+  const overall = resumeOverall(saved)
+  return (expected.avg_score === undefined || overall.avg_score === expected.avg_score)
+    && Object.entries(expected.dimension_scores ?? {}).every(([name, score]) => overall.dimension_scores?.[name] === score)
+}
+
 // Shared by interview and recording producers. Optional fields stay optional,
 // but a supplied field must satisfy its domain contract before persistence.
 function point(value: unknown, path: string): void {

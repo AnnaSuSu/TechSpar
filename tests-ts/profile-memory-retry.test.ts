@@ -816,11 +816,12 @@ describe('embedding failure compensation and retry reconciliation', () => {
     expect(f.llmCalls()).toBe(1)
   })
 
-  test('S-8c: retrying B merges A and B, clears A only when A has no pending memory, and preserves A flag when A still awaits projection', async () => {
-    for (const aHasPendingMemory of [false, true]) {
+  test('S-8c: retrying B clears A when its projection and review metrics are saved', async () => {
+    for (const [modeA, aHasPendingMemory] of [['topic_drill', false], ['topic_drill', true], ['resume', false]] as const) {
+      const metrics = { avg_score: 4, dimension_scores: { technical_depth: 0, project_articulation: 6, communication: 7, problem_solving: 3 } }
       const f = await reconcileFixture({
         replies: [
-          { session_summary: '会话 A', weak_points: [{ point: '全局解释器锁', topic: 'python', score: 4 }], strong_points: [], behavior_signals: [], avg_score: 4 },
+          { session_summary: '会话 A', weak_points: [{ point: '全局解释器锁', topic: 'python', score: 4 }], strong_points: [], behavior_signals: [], ...metrics },
           { session_summary: '会话 B', weak_points: [{ point: 'Python 解释器锁机制', topic: 'python', score: 3 }], strong_points: [], behavior_signals: [], avg_score: 3 },
         ],
       })
@@ -829,14 +830,15 @@ describe('embedding failure compensation and retry reconciliation', () => {
       await f.repository.save('user-a', initial)
 
       for (const sid of ['session-A', 'session-B']) {
-        await f.sessions.create({ sessionId: sid, userId: 'user-a', mode: 'topic_drill', topic: 'python' })
-        await f.sessions.saveReview({ sessionId: sid, userId: 'user-a', review: `review-${sid}` })
+        const mode = sid === 'session-A' ? modeA : 'topic_drill'
+        await f.sessions.create({ sessionId: sid, userId: 'user-a', mode, topic: 'python' })
+        await f.sessions.saveReview({ sessionId: sid, userId: 'user-a', review: `review-${sid}`, overall: mode === 'resume' ? metrics : undefined })
         await f.sessions.updateMeta(sid, 'user-a', { profile_extract_failed: true })
       }
 
       f.setUpdateFailure('throw')
       f.setMemoryWriteFailure(aHasPendingMemory ? 'storage' : 'none')
-      const sessionA = makeSession({ session_id: 'session-A', created_at: '2026-04-02T10:00:00.000Z' })
+      const sessionA = makeSession({ session_id: 'session-A', mode: modeA, created_at: '2026-04-02T10:00:00.000Z' })
       if (aHasPendingMemory) await expect(f.service.afterReview({ userId: 'user-a', session: sessionA })).rejects.toThrow()
       else expect((await f.service.afterReview({ userId: 'user-a', session: sessionA })).needsRetry).toBeTrue()
 
@@ -1316,7 +1318,7 @@ describe('embedding failure compensation and retry reconciliation', () => {
       initial.weak_points = [{ point: 'GIL 机制', topic: 'python', source: 'observed', first_seen: '2026-04-01T00:00:00.000Z', times_seen: 1 }]
       await f.repository.save('user-a', initial)
       await f.sessions.create({ sessionId: 'resume-meta-fail', userId: 'user-a', mode: 'resume', meta: { target_role: '后端工程师' } })
-      await f.sessions.saveReview({ sessionId: 'resume-meta-fail', userId: 'user-a', review: '简历复盘正文' })
+      await f.sessions.saveReview({ sessionId: 'resume-meta-fail', userId: 'user-a', review: '简历复盘正文', overall: { avg_score: resumeReply.avg_score } })
 
       const tasks: InterviewDependencies['tasks'] = {
         async enqueue(input) { return { task_id: input.taskId, user_id: input.userId, type: input.type, payload: input.payload, status: 'pending', result: null, error: null, attempts: 0, created_at: '', updated_at: '' } },
@@ -1350,6 +1352,7 @@ describe('embedding failure compensation and retry reconciliation', () => {
       })
 
       f.setUpdateFailure('throw')
+      failSaveReviewOnce = true
       await interview.runReviewTask({ task_id: 'resume-meta-fail', user_id: 'user-a', type: 'resume_review', payload: { profile_only: true }, status: 'running', result: null, error: null, attempts: 1, created_at: '', updated_at: '' })
       expect((await f.sessions.get('resume-meta-fail', 'user-a'))?.meta.profile_extract_failed).toBeTrue()
 
@@ -1364,13 +1367,27 @@ describe('embedding failure compensation and retry reconciliation', () => {
       expect(afterFail._pending_reconcile_clear).toEqual(['resume-meta-fail'])
       expect((await f.sessions.get('resume-meta-fail', 'user-a'))?.meta.profile_extract_failed).toBeTrue()
 
-      // Over 100 completed sessions run and trigger trimExtractions; resume-meta-fail stays pinned.
+      // A different session can retry its projection while the resume still needs its own score write.
+      await f.sessions.create({ sessionId: 'trim-resume', userId: 'user-a', mode: 'topic_drill' })
+      await f.sessions.saveReview({ sessionId: 'trim-resume', userId: 'user-a', review: '专项复盘' })
+      const otherTask: TaskRecord = { task_id: 'trim-resume', user_id: 'user-a', type: 'drill_review', payload: { profile_only: true }, status: 'running', result: null, error: null, attempts: 1, created_at: '', updated_at: '' }
+      f.setMemoryWriteFailure('storage')
+      await interview.runReviewTask(otherTask)
+      expect((await f.sessions.get('trim-resume', 'user-a'))?.meta.profile_extract_failed).toBeTrue()
+
+      // Retrying the other session projects its memory and trims the completed cache.
       await f.repository.update('user-a', profile => {
         const cache = profile.session_extractions as Record<string, unknown>
         for (let i = 0; i < 110; i += 1) cache[`resume-later-${i}`] = { session_summary: 'done' }
       })
-      await f.service.afterReview({ userId: 'user-a', session: makeSession({ session_id: 'trim-resume', questions: [], scores: [] }) })
+      f.setMemoryWriteFailure('none')
+      await interview.runReviewTask({ ...otherTask, attempts: 2 })
+      expect((await f.sessions.get('trim-resume', 'user-a'))?.meta.profile_extract_failed).toBeFalse()
+      expect((await f.sessions.get('resume-meta-fail', 'user-a'))?.meta.profile_extract_failed).toBeTrue()
+      expect((await f.sessions.get('resume-meta-fail', 'user-a'))?.overall.dimension_scores).toBeUndefined()
       expect(((await f.repository.load('user-a')).session_extractions as Record<string, unknown>)['resume-meta-fail']).toBeDefined()
+      const retryContext = { requestId: 'retry-resume', userId: 'user-a', signal: new AbortController().signal }
+      expect(await interview.generateReview(retryContext, 'resume-meta-fail')).toMatchObject({ status: 'pending' })
 
       // Final retry persists metrics, calls updateMeta(false) ONCE, and clears pin without re-extracting.
       await interview.runReviewTask({ task_id: 'resume-meta-fail', user_id: 'user-a', type: 'resume_review', payload: { profile_only: true }, status: 'running', result: null, error: null, attempts: 3, created_at: '', updated_at: '' })

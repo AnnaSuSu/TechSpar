@@ -26,7 +26,7 @@ import {
   REVIEW_PROMPT,
 } from './prompts.ts'
 import { ResumeInterviewEngine } from './resume-state-machine.ts'
-import { validateOverall, validateScoreDetails } from './structured-review.ts'
+import { resumeOverall, validateOverall, validateScoreDetails } from './structured-review.ts'
 
 function object(value: unknown): Record<string, unknown> { return record(value) }
 
@@ -87,15 +87,6 @@ function answersFromTranscript(session: InterviewSession): InterviewAnswer[] {
     if (activeQuestion) output.push({ question_id: activeQuestion.id, answer: message.content })
     activeQuestion = undefined
   }
-  return output
-}
-
-function resumeOverall(value: unknown): Record<string, unknown> {
-  const source = objectOrEmpty(value)
-  const output: Record<string, unknown> = {}
-  if (typeof source.avg_score === 'number' && Number.isFinite(source.avg_score)) output.avg_score = source.avg_score
-  const dimensions = Object.fromEntries(Object.entries(objectOrEmpty(source.dimension_scores)).filter(([, score]) => typeof score === 'number' && Number.isFinite(score)))
-  if (Object.keys(dimensions).length) output.dimension_scores = dimensions
   return output
 }
 
