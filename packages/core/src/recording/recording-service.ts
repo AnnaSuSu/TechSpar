@@ -201,13 +201,29 @@ export class RecordingService implements RecordingUseCases {
 
   private async updateProfile(session: InterviewSession, context: RequestContext): Promise<void> {
     if (!this.deps.profile.afterReview) return
+    let profileResult: Awaited<ReturnType<NonNullable<RecordingDependencies['profile']['afterReview']>>>
     try {
-      await this.deps.profile.afterReview({ userId: session.user_id, session, context })
+      profileResult = await this.deps.profile.afterReview({ userId: session.user_id, session, context, deferCurrentClear: true })
       await assertContextActive(context)
-      await this.deps.sessions.updateMeta(session.session_id, session.user_id, { profile_extract_failed: false })
+      const needsRetry = Boolean(profileResult?.needsRetry)
+      await this.deps.sessions.updateMeta(session.session_id, session.user_id, { profile_extract_failed: needsRetry })
+      if (!needsRetry && this.deps.profile.setSessionClearPending) {
+        try {
+          await this.deps.profile.setSessionClearPending({ userId: session.user_id, sessionId: session.session_id, pending: false, context })
+        } catch {
+          await assertContextActive(context)
+        }
+      }
     } catch {
       await assertContextActive(context)
       await this.deps.sessions.updateMeta(session.session_id, session.user_id, { profile_extract_failed: true })
+      if (profileResult && this.deps.profile.setSessionClearPending) {
+        try {
+          await this.deps.profile.setSessionClearPending({ userId: session.user_id, sessionId: session.session_id, pending: true, context })
+        } catch {
+          await assertContextActive(context)
+        }
+      }
     }
   }
 }

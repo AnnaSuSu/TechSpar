@@ -82,7 +82,7 @@ describe('phase four model producers at HTTP and persistence boundaries', () => 
       const h = await setup([review])
       await h.sessions.create({ sessionId: 'review', userId: 'user-a', mode, topic: 'typescript', questions: [question] })
       let profileWrites = 0
-      h.profile.afterReview = async () => { profileWrites++; return {} }
+      h.profile.afterReview = async () => { profileWrites++; return { extraction: {}, needsRetry: false } }
       const task: TaskRecord = { task_id: 'review', user_id: 'user-a', type: 'drill_review', status: 'running', payload: {}, attempts: 1, created_at: '', updated_at: '' }
       await expect(h.interview.runReviewTask(task)).rejects.toThrow()
       const session = await h.sessions.get('review', 'user-a')
@@ -100,7 +100,7 @@ describe('phase four model producers at HTTP and persistence boundaries', () => 
     const response = await h.request('/api/interview/start', 'POST', { mode: 'topic_drill', topic: 'typescript', num_questions: 2 })
     expect(response.status).toBe(200)
     const started = await response.json() as { session_id: string }
-    h.profile.afterReview = async () => ({})
+    h.profile.afterReview = async () => ({ extraction: {}, needsRetry: false })
     await h.interview.runReviewTask({ task_id: started.session_id, user_id: 'user-a', type: 'drill_review', status: 'running', payload: {}, attempts: 1, created_at: '', updated_at: '' })
     expect(await h.sessions.get(started.session_id, 'user-a')).toMatchObject({ status: 'reviewed', scores: [{ score: 0 }, { score: 10 }] })
     expect(h.remaining).toEqual([])

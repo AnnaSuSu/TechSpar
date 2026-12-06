@@ -79,7 +79,7 @@ describe('profile review regressions at file, vector and HTTP boundaries', () =>
     const behavior = { id: signalId, namespace: 'communication', polarity: 'negative', ...operation }
     const output = { ...extraction, behavior_signals: [behavior] }
     const f = await fixture(output, initial)
-    expect(await f.service.afterReview({ userId: 'user-a', session })).toEqual(output)
+    expect(await f.service.afterReview({ userId: 'user-a', session })).toEqual({ extraction: output, needsRetry: false })
     expect(f.calls().llmCalls).toBe(1)
     const stored = await f.repository.load('user-a')
     expect(stored).toMatchObject({ stats: { total_sessions: 1 }, weak_points: [{ point: 'GIL 机制' }], strong_points: [{ point: 'SQL 索引' }] })
@@ -117,7 +117,7 @@ describe('profile review regressions at file, vector and HTTP boundaries', () =>
   const invalidObservations = [
     { first_seen: 42 }, { last_seen: [] }, { times_seen: 'two' }, { times_seen: null },
     { improved: 'false' }, { improved_at: {} }, { archived: 'false' }, { archived_at: 42 },
-    { archived_reason: [] }, { source: 42 }, { axis: {} },
+    { archived_reason: [] }, { source: 42 }, { axis: {} }, { needs_reconcile: 'session-1' }, { needs_reconcile: [42] },
     { history: {} }, { history: [null] }, { history: [{ date: 42 }] },
     { history: [{ event: false }] }, { history: [{ evidence: [] }] }, { history: [{ score: '7' }] },
   ]
@@ -154,5 +154,19 @@ describe('profile review regressions at file, vector and HTTP boundaries', () =>
     expect(body.weak_points[0]).toMatchObject({ archived: false, archived_at: '', confidence: 0, consolidates: [''], user_acknowledged: false, provider_observation: { kept: true } })
     expect(body.session_extractions).toMatchObject({ [session.session_id]: output })
     expect(await f.vectors.listProfileMemories({ userId: 'user-a' })).toHaveLength(2)
+  })
+
+  test('ignores provider-supplied needs_reconcile tags when embeddings succeed', async () => {
+    const output = {
+      ...extraction,
+      weak_points: [{ point: 'GIL 机制', topic: 'python', needs_reconcile: ['spoofed-session'] }],
+      strong_points: [{ point: 'SQL 索引', topic: 'database', needs_reconcile: ['spoofed-session'] }],
+    }
+    const f = await fixture(output)
+    const result = await f.service.afterReview({ userId: 'user-a', session })
+    expect(result).toEqual({ extraction: output, needsRetry: false })
+    const stored = await f.repository.load('user-a')
+    expect(stored.weak_points[0]?.needs_reconcile).toBeUndefined()
+    expect(stored.strong_points[0]?.needs_reconcile).toBeUndefined()
   })
 })

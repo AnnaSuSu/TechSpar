@@ -26,7 +26,7 @@ import {
   REVIEW_PROMPT,
 } from './prompts.ts'
 import { ResumeInterviewEngine } from './resume-state-machine.ts'
-import { validateOverall, validateScoreDetails } from './structured-review.ts'
+import { resumeOverall, validateOverall, validateScoreDetails } from './structured-review.ts'
 
 function object(value: unknown): Record<string, unknown> { return record(value) }
 
@@ -87,15 +87,6 @@ function answersFromTranscript(session: InterviewSession): InterviewAnswer[] {
     if (activeQuestion) output.push({ question_id: activeQuestion.id, answer: message.content })
     activeQuestion = undefined
   }
-  return output
-}
-
-function resumeOverall(value: unknown): Record<string, unknown> {
-  const source = objectOrEmpty(value)
-  const output: Record<string, unknown> = {}
-  if (typeof source.avg_score === 'number' && Number.isFinite(source.avg_score)) output.avg_score = source.avg_score
-  const dimensions = Object.fromEntries(Object.entries(objectOrEmpty(source.dimension_scores)).filter(([, score]) => typeof score === 'number' && Number.isFinite(score)))
-  if (Object.keys(dimensions).length) output.dimension_scores = dimensions
   return output
 }
 
@@ -409,16 +400,32 @@ export class InterviewService implements InterviewUseCases {
 
   private async updateProfile(session: InterviewSession, context: RequestContext): Promise<void> {
     if (!this.deps.profile.afterReview) return
+    let profileResult: Awaited<ReturnType<NonNullable<InterviewDependencies['profile']['afterReview']>>>
     try {
-      const extraction = await this.deps.profile.afterReview({ userId: session.user_id, session, context })
+      profileResult = await this.deps.profile.afterReview({ userId: session.user_id, session, context, deferCurrentClear: true })
       await assertContextActive(context)
-      const metrics = session.mode === 'resume' ? resumeOverall(extraction) : {}
+      const metrics = session.mode === 'resume' ? resumeOverall(profileResult?.extraction) : {}
       if (Object.keys(metrics).length) await this.deps.sessions.saveReview({ sessionId: session.session_id, userId: session.user_id, review: session.review || '', scores: session.scores, weakPoints: session.weak_points, overall: { ...session.overall, ...metrics } })
       await assertContextActive(context)
-      await this.deps.sessions.updateMeta(session.session_id, session.user_id, { profile_extract_failed: false })
+      const needsRetry = Boolean(profileResult?.needsRetry)
+      await this.deps.sessions.updateMeta(session.session_id, session.user_id, { profile_extract_failed: needsRetry })
+      if (!needsRetry && this.deps.profile.setSessionClearPending) {
+        try {
+          await this.deps.profile.setSessionClearPending({ userId: session.user_id, sessionId: session.session_id, pending: false, context })
+        } catch {
+          await assertContextActive(context)
+        }
+      }
     } catch {
       await assertContextActive(context)
       await this.deps.sessions.updateMeta(session.session_id, session.user_id, { profile_extract_failed: true })
+      if (profileResult && this.deps.profile.setSessionClearPending) {
+        try {
+          await this.deps.profile.setSessionClearPending({ userId: session.user_id, sessionId: session.session_id, pending: true, context })
+        } catch {
+          await assertContextActive(context)
+        }
+      }
     }
   }
 
