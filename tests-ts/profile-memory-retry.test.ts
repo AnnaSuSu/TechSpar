@@ -909,8 +909,9 @@ describe('embedding failure compensation and retry reconciliation', () => {
     const committed = await f.repository.load('user-a')
     expect(committed.weak_points).toHaveLength(1)
     expect(committed.weak_points[0]?.times_seen).toBe(3)
-    expect(committed._pending_reconcile_clear).toEqual(['session-A'])
+    expect(committed._pending_reconcile_clear).toEqual(expect.arrayContaining(['session-A', 'session-B']))
     expect((await f.sessions.get('session-A', 'user-a'))?.meta.profile_extract_failed).toBeTrue()
+    expect((await f.sessions.get('session-B', 'user-a'))?.meta.profile_extract_failed).toBeTrue()
 
     const publicProfile = await f.service.get({ userId: 'user-a', requestId: 'get', signal: new AbortController().signal })
     expect(publicProfile).not.toHaveProperty('_pending_reconcile_clear')
@@ -1167,9 +1168,12 @@ describe('embedding failure compensation and retry reconciliation', () => {
     expect(await f.repository.load('user-a')).toEqual(before)
   })
 
-  test('recovers cleanly when reconciliation succeeds but caller updateMeta fails transiently on current session', async () => {
+  test('recovers cleanly when reconciliation succeeds but updateMeta fails transiently on current session even after 100+ new sessions', async () => {
     const f = await reconcileFixture({
-      replies: [{ session_summary: '摘要', weak_points: [{ point: '全局解释器锁', topic: 'python', score: 4 }], strong_points: [], behavior_signals: [], avg_score: 4 }],
+      replies: [
+        { session_summary: '摘要', weak_points: [{ point: '全局解释器锁', topic: 'python', score: 4 }], strong_points: [], behavior_signals: [], avg_score: 4 },
+        { session_summary: '后续会话', weak_points: [], strong_points: [], behavior_signals: [], avg_score: 8 },
+      ],
     })
     const initial = defaultProfile()
     initial.weak_points = [{ point: 'GIL 机制', topic: 'python', source: 'observed', first_seen: '2026-04-01T00:00:00.000Z', times_seen: 1 }]
@@ -1210,15 +1214,84 @@ describe('embedding failure compensation and retry reconciliation', () => {
     f.setUpdateFailure('none')
     failClearOnce = true
     await interview.runReviewTask({ task_id: 'meta-fail', user_id: 'user-a', type: 'drill_review', payload: { profile_only: true }, status: 'running', result: null, error: null, attempts: 2, created_at: '', updated_at: '' })
-    expect((await f.repository.load('user-a')).weak_points).toHaveLength(1)
-    expect((await f.repository.load('user-a')).weak_points[0]?.times_seen).toBe(2)
+    const afterMetaFail = await f.repository.load('user-a')
+    expect(afterMetaFail.weak_points).toHaveLength(1)
+    expect(afterMetaFail.weak_points[0]?.times_seen).toBe(2)
+    expect(afterMetaFail._pending_reconcile_clear).toEqual(['meta-fail'])
     expect((await f.sessions.get('meta-fail', 'user-a'))?.meta.profile_extract_failed).toBeTrue()
 
-    // Second retry clears session metadata with zero duplicate merge or re-extraction.
+    // Over 100 completed sessions run and trigger cache trimming; meta-fail must stay pinned!
+    await f.repository.update('user-a', profile => {
+      const cache = profile.session_extractions as Record<string, unknown>
+      for (let i = 0; i < 110; i += 1) cache[`later-${i}`] = { session_summary: 'done' }
+    })
+    await f.service.afterReview({ userId: 'user-a', session: makeSession({ session_id: 'trigger-trim-after-meta-fail', questions: [], scores: [] }) })
+    expect(((await f.repository.load('user-a')).session_extractions as Record<string, unknown>)['meta-fail']).toBeDefined()
+
+    // Second retry clears session metadata from cache with zero re-extraction or double-counting.
     await interview.runReviewTask({ task_id: 'meta-fail', user_id: 'user-a', type: 'drill_review', payload: { profile_only: true }, status: 'running', result: null, error: null, attempts: 3, created_at: '', updated_at: '' })
-    expect((await f.repository.load('user-a')).weak_points).toHaveLength(1)
-    expect((await f.repository.load('user-a')).weak_points[0]?.times_seen).toBe(2)
+    const finalProfile = await f.repository.load('user-a')
+    expect(finalProfile.weak_points).toHaveLength(1)
+    expect(finalProfile.weak_points[0]?.times_seen).toBe(2)
+    expect(finalProfile.stats.total_sessions).toBe(2)
+    expect(finalProfile._pending_reconcile_clear).toBeUndefined()
     expect((await f.sessions.get('meta-fail', 'user-a'))?.meta.profile_extract_failed).toBeFalse()
-    expect(f.llmCalls()).toBe(1)
+    expect(f.llmCalls()).toBe(2)
+  })
+
+  test('keeps current session extraction pinned past 100+ sessions when updateMeta fails right after reconcile and memory projection both complete', async () => {
+    const f = await reconcileFixture({
+      replies: [
+        { session_summary: '双向失败场次', weak_points: [{ point: '全局解释器锁', topic: 'python', score: 4 }], strong_points: [], behavior_signals: [], avg_score: 4 },
+        { session_summary: '后续场次', weak_points: [], strong_points: [], behavior_signals: [], avg_score: 8 },
+      ],
+    })
+    const initial = defaultProfile()
+    initial.weak_points = [{ point: 'GIL 机制', topic: 'python', source: 'observed', first_seen: '2026-04-01T00:00:00.000Z', times_seen: 1 }]
+    await f.repository.save('user-a', initial)
+    await f.sessions.create({ sessionId: 'both-fail', userId: 'user-a', mode: 'topic_drill', topic: 'python' })
+    await f.sessions.saveReview({ sessionId: 'both-fail', userId: 'user-a', review: '复盘' })
+    await f.sessions.updateMeta('both-fail', 'user-a', { profile_extract_failed: true })
+
+    f.setUpdateFailure('throw')
+    f.setMemoryWriteFailure('storage')
+    const bothSession = makeSession({ session_id: 'both-fail', created_at: '2026-04-02T10:00:00.000Z' })
+    await expect(f.service.afterReview({ userId: 'user-a', session: bothSession })).rejects.toThrow()
+
+    // Both reconcile and memory-write succeed, but updateMeta(false) throws once.
+    f.setUpdateFailure('none')
+    f.setMemoryWriteFailure('none')
+    let failOnce = true
+    const originalUpdateMeta = f.sessions.updateMeta.bind(f.sessions)
+    f.sessions.updateMeta = async (sessionId, userId, patch) => {
+      if (failOnce && sessionId === 'both-fail' && patch.profile_extract_failed === false) {
+        failOnce = false
+        throw new Error('synthetic post-projection updateMeta failure')
+      }
+      return originalUpdateMeta(sessionId, userId, patch)
+    }
+
+    const retry1 = await f.service.afterReview({ userId: 'user-a', session: bothSession })
+    expect(retry1.needsRetry).toBeTrue()
+    const mid = await f.repository.load('user-a')
+    expect(mid.weak_points).toHaveLength(1)
+    expect(mid._pending_memory).toBeUndefined()
+    expect(mid._pending_reconcile_clear).toEqual(['both-fail'])
+
+    await f.repository.update('user-a', profile => {
+      const cache = profile.session_extractions as Record<string, unknown>
+      for (let i = 0; i < 110; i += 1) cache[`done-${i}`] = { session_summary: 'done' }
+    })
+    await f.service.afterReview({ userId: 'user-a', session: makeSession({ session_id: 'trim-both', questions: [], scores: [] }) })
+    expect(((await f.repository.load('user-a')).session_extractions as Record<string, unknown>)['both-fail']).toBeDefined()
+
+    const retry2 = await f.service.afterReview({ userId: 'user-a', session: bothSession })
+    expect(retry2.needsRetry).toBeFalse()
+    const after = await f.repository.load('user-a')
+    expect(after.stats.total_sessions).toBe(2)
+    expect(after.weak_points[0]?.times_seen).toBe(2)
+    expect(after._pending_reconcile_clear).toBeUndefined()
+    expect((await f.sessions.get('both-fail', 'user-a'))?.meta.profile_extract_failed).toBeFalse()
+    expect(f.llmCalls()).toBe(2)
   })
 })

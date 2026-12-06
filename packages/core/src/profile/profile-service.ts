@@ -11,7 +11,7 @@ import { defaultProfile, type CandidateProfile, type PendingProfileMemory, type 
 import { salience } from './prompt-profile.ts'
 import { coalescePredictions } from './merge.ts'
 import { archiveExpiredPredictions, isActiveObservedWeakPoint, isActivePrediction, isObservedWeakPoint, normalizePredictionText, PREDICTION_CONFIRMED, PREDICTION_DISPROVED, predictionHistory, predictionKey } from './predicted-weak-points.ts'
-import { collectReconcileSnapshot, CONSOLIDATION_ARCHIVE_PREFIX, cosineSimilarity, normalizePointText, pendingReconcileSessions, reconcileProfile, REVIEW_SIMILARITY, STRONG_POINT_SIMILARITY, topicOwners, WEAK_POINT_SIMILARITY } from './reconcile.ts'
+import { collectReconcileSnapshot, CONSOLIDATION_ARCHIVE_PREFIX, cosineSimilarity, normalizePointText, pendingReconcileSessions, reconcileProfile, REVIEW_SIMILARITY, STRONG_POINT_SIMILARITY, topicOwners, WEAK_POINT_SIMILARITY, type SessionRoleResolution } from './reconcile.ts'
 import { decisiveScore, replayReviewSchedule } from './spaced-repetition.ts'
 import { correctUnsupportedPraise, linkedScoreSessions, preserveLegacyImprovement, reviewDecision, reviewEvidenceDate } from './review-evidence.ts'
 import type { ProfileDependencies, ProfileMemorySearchResult, ProfileUseCases } from './ports.ts'
@@ -632,7 +632,7 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
     })
   }
 
-  private async flushPendingReconcileClear(userId: string, context: RequestContext): Promise<boolean> {
+  private async flushPendingReconcileClear(userId: string, currentSessionId: string, skipCurrent: boolean, context: RequestContext): Promise<boolean> {
     const snapshot = await this.profile(userId)
     const pending = Array.isArray(snapshot._pending_reconcile_clear)
       ? [...new Set(snapshot._pending_reconcile_clear.filter((value): value is string => typeof value === 'string' && Boolean(value.trim())))]
@@ -641,13 +641,25 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
     const stillMarked = pendingReconcileSessions(snapshot)
     const ready = pending.filter(sessionId => !stillMarked.has(sessionId) && !snapshot._pending_memory?.[sessionId])
     if (!ready.length) return false
+    const others = ready.filter(sessionId => sessionId !== currentSessionId)
+    const includeCurrent = !skipCurrent && ready.includes(currentSessionId)
     const cleared: string[] = []
     let anyFailed = false
-    for (const sessionId of ready) {
+    for (const sessionId of others) {
       await assertContextActive(context)
       try {
         await this.deps.sessions.updateMeta(sessionId, userId, { profile_extract_failed: false })
         cleared.push(sessionId)
+      } catch {
+        await assertContextActive(context)
+        anyFailed = true
+      }
+    }
+    if (includeCurrent && !anyFailed) {
+      await assertContextActive(context)
+      try {
+        await this.deps.sessions.updateMeta(currentSessionId, userId, { profile_extract_failed: false })
+        cleared.push(currentSessionId)
       } catch {
         await assertContextActive(context)
         anyFailed = true
@@ -674,7 +686,11 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
     return anyFailed
   }
 
-  private async reconcile(userId: string, currentSessionId: string, context: RequestContext): Promise<{ failed: boolean }> {
+  private async reconcile(userId: string, currentSession: InterviewSession, context: RequestContext): Promise<{ failed: boolean }> {
+    const currentSessionId = currentSession.session_id
+    const includeCurrentInPendingClear = typeof this.deps.sessions?.updateMeta === 'function'
+    const roleOf = (saved: InterviewSession): string =>
+      (saved.mode === 'resume' ? text(saved.meta.target_role) : '') || text(saved.meta.position)
     let reconcileFailed = false
     for (let attempt = 0; attempt < MAX_RECONCILE_ATTEMPTS; attempt += 1) {
       await assertContextActive(context)
@@ -683,25 +699,37 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
       if (!plan.hasMarkedWeak && !plan.hasMarkedStrong) break
 
       let topics: TopicMap = {}
-      if (plan.hasMarkedWeak) {
+      if (plan.hasMarkedWeak || plan.hasMarkedStrong) {
         try { topics = await this.deps.knowledgeStore.loadTopics(userId) }
         catch { await assertContextActive(context) }
       }
-      const sessionRoles = new Map<string, string>()
-      const loadedRoleSessions = new Set<string>()
+      const sessionRoles = new Map<string, SessionRoleResolution>()
+      let roleLookupFailed = false
       if (plan.hasMarkedWeak && plan.hasPredictions) {
         for (const sessionId of plan.markedWeakSessions) {
           await assertContextActive(context)
-          loadedRoleSessions.add(sessionId)
-          if (typeof this.deps.sessions?.get !== 'function') continue
+          if (typeof this.deps.sessions?.get !== 'function') {
+            sessionRoles.set(
+              sessionId,
+              sessionId === currentSessionId ? { status: 'known', role: roleOf(currentSession) } : { status: 'unknown' },
+            )
+            continue
+          }
           try {
             const saved = await this.deps.sessions.get(sessionId, userId)
-            if (saved) {
-              const role = (saved.mode === 'resume' ? text(saved.meta.target_role) : '') || text(saved.meta.position)
-              if (role) sessionRoles.set(sessionId, role)
-            }
-          } catch { await assertContextActive(context) }
+            if (saved) sessionRoles.set(sessionId, { status: 'known', role: roleOf(saved) })
+            else if (sessionId === currentSessionId) sessionRoles.set(sessionId, { status: 'known', role: roleOf(currentSession) })
+            else sessionRoles.set(sessionId, { status: 'unknown' })
+          } catch {
+            await assertContextActive(context)
+            roleLookupFailed = true
+            break
+          }
         }
+      }
+      if (roleLookupFailed) {
+        reconcileFailed = true
+        break
       }
       const { vectors, failed } = await this.vectorsFor(userId, plan.texts, 'profile-reconcile', context)
       if (failed) {
@@ -715,10 +743,10 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
           const live = collectReconcileSnapshot(profile)
           if (!live.hasMarkedWeak && !live.hasMarkedStrong) return
           if (live.texts.some(value => !vectors.has(value))) throw new StaleReconcileSnapshot()
-          if (live.hasMarkedWeak && live.hasPredictions && live.markedWeakSessions.some(sid => !loadedRoleSessions.has(sid))) {
+          if (live.hasMarkedWeak && live.hasPredictions && live.markedWeakSessions.some(sid => !sessionRoles.has(sid))) {
             throw new StaleReconcileSnapshot()
           }
-          reconcileProfile(profile, { vectors, topics, sessionRoles, currentSessionId, now })
+          reconcileProfile(profile, { vectors, topics, sessionRoles, currentSessionId, includeCurrentInPendingClear, now })
           trimExtractions(profile)
           profile.updated_at = now
         })
@@ -732,7 +760,7 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
         throw error
       }
     }
-    const clearFailed = await this.flushPendingReconcileClear(userId, context)
+    const clearFailed = await this.flushPendingReconcileClear(userId, currentSessionId, reconcileFailed, context)
     return { failed: reconcileFailed || clearFailed }
   }
 
@@ -942,13 +970,17 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
     const before = await this.profile(input.userId)
     const cached = object(object(before.session_extractions)[input.session.session_id])
     if (Object.hasOwn(object(before.session_extractions), input.session.session_id)) {
-      const reconciled = await this.reconcile(input.userId, input.session.session_id, context)
+      const reconciled = await this.reconcile(input.userId, input.session, context)
       const current = await this.profile(input.userId)
+      const hadPendingMemory = Boolean(current._pending_memory?.[input.session.session_id])
       await this.projectSessionMemory(input.userId, input.session.session_id, current._pending_memory?.[input.session.session_id], context)
+      const postClearFailed = hadPendingMemory ? await this.flushPendingReconcileClear(input.userId, input.session.session_id, reconciled.failed, context) : false
       const latest = await this.profile(input.userId)
       const needsRetry = reconciled.failed
+        || postClearFailed
         || pendingReconcileSessions(latest).has(input.session.session_id)
         || Boolean(latest._pending_memory?.[input.session.session_id])
+        || pendingClearSessions(latest).has(input.session.session_id)
       return { extraction: object(object(latest.session_extractions)[input.session.session_id] ?? cached), needsRetry }
     }
     const transcript = input.session.transcript.map((message) => `${message.role === 'user' ? '候选人' : '面试官'}: ${message.content}`).join('\n')

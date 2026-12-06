@@ -2246,4 +2246,161 @@ describe('embedding failure reconciliation rules', () => {
       expect(restored.weak_points.find(p => p.point === 'C# 基础')?.source).toBe('session')
     } finally { sessions.close(); vectors.close() }
   })
+
+  test('does not confirm another role prediction when session role lookup fails or the prior session record is missing', async () => {
+    // 1. Transient sessions.get failure aborts reconciliation, retains needs_reconcile, and preserves other role prediction.
+    {
+      const { service, repository, sessions, vectors } = await fixture([])
+      const initial = defaultProfile()
+      initial.session_extractions = {
+        'role-a': { session_summary: '后端复盘', weak_points: [{ point: '全局解释器锁', topic: 'python' }], strong_points: [], behavior_signals: [] },
+      }
+      initial.weak_points = [
+        { point: 'GIL 机制', topic: '平台岗', source: 'predicted', first_seen: '2026-01-01T00:00:00Z', last_seen: day(1) },
+        { point: '全局解释器锁', topic: 'python', source: 'observed', first_seen: day(2), times_seen: 1, needs_reconcile: ['role-a'] },
+      ]
+      await repository.save('user-a', initial)
+      await sessions.create({ sessionId: 'role-a', userId: 'user-a', mode: 'resume', meta: { target_role: '后端岗' } })
+
+      const originalGet = sessions.get.bind(sessions)
+      let failGet = true
+      sessions.get = async (sessionId, userId) => {
+        if (failGet && sessionId === 'role-a') throw new Error('synthetic session read outage')
+        return originalGet(sessionId, userId)
+      }
+      try {
+        const failed = await service.afterReview({ userId: 'user-a', session: reviewedSession({ session_id: 'role-a', mode: 'resume', topic: null, meta: { target_role: '后端岗' }, questions: [], scores: [] }) })
+        expect(failed.needsRetry).toBeTrue()
+        const stillPending = (await repository.load('user-a')).weak_points
+        expect(stillPending).toHaveLength(2)
+        expect(stillPending[0]).toMatchObject({ point: 'GIL 机制', topic: '平台岗', source: 'predicted' })
+        expect(stillPending[1]?.needs_reconcile).toEqual(['role-a'])
+
+        // Once DB recovers, role-a resolves to 后端岗 and does not confirm 平台岗.
+        failGet = false
+        const recovered = await service.afterReview({ userId: 'user-a', session: reviewedSession({ session_id: 'role-a', mode: 'resume', topic: null, meta: { target_role: '后端岗' }, questions: [], scores: [] }) })
+        expect(recovered.needsRetry).toBeFalse()
+        const finalPoints = (await repository.load('user-a')).weak_points
+        expect(finalPoints).toHaveLength(2)
+        expect(finalPoints[0]).toMatchObject({ point: 'GIL 机制', topic: '平台岗', source: 'predicted' })
+        expect(finalPoints[1]?.needs_reconcile).toBeUndefined()
+      } finally { sessions.close(); vectors.close() }
+    }
+
+    // 2. Missing prior session record (unknown role) must not confirm a role-scoped prediction, while still allowing unlabelled prediction confirmation.
+    {
+      const { service, repository, sessions, vectors } = await fixture([])
+      const initial = defaultProfile()
+      initial.session_extractions = {
+        'deleted-other': { session_summary: '已删除会话', weak_points: [{ point: '全局解释器锁', topic: 'python' }, { point: '缓存穿透细节', topic: 'cache' }], strong_points: [], behavior_signals: [] },
+        'current-retry': { session_summary: '当前重试', weak_points: [], strong_points: [], behavior_signals: [] },
+      }
+      initial.weak_points = [
+        { point: 'GIL 机制', topic: '平台岗', source: 'predicted', first_seen: '2026-01-01T00:00:00Z', last_seen: day(1) },
+        { point: '缓存穿透', topic: '', source: 'predicted', first_seen: '2026-01-01T00:00:00Z', last_seen: day(1) },
+        { point: '全局解释器锁', topic: 'python', source: 'observed', first_seen: day(2), times_seen: 1, needs_reconcile: ['deleted-other'] },
+        { point: '缓存穿透细节', topic: 'cache', source: 'observed', first_seen: day(2), times_seen: 1, needs_reconcile: ['deleted-other'] },
+      ]
+      await repository.save('user-a', initial)
+      await sessions.create({ sessionId: 'current-retry', userId: 'user-a', mode: 'topic_drill', topic: 'python' })
+      try {
+        const result = await service.afterReview({ userId: 'user-a', session: reviewedSession({ session_id: 'current-retry' }) })
+        expect(result.needsRetry).toBeFalse()
+        const stored = (await repository.load('user-a')).weak_points
+        // 平台岗 prediction stays untouched because deleted-other's role is unknown.
+        expect(stored.some(p => p.source === 'predicted' && p.topic === '平台岗' && p.point === 'GIL 机制')).toBeTrue()
+        // Unlabelled prediction can still be confirmed safely.
+        expect(stored.some(p => p.source === 'predicted' && p.point === '缓存穿透')).toBeFalse()
+        expect(stored.find(p => p.point === '缓存穿透细节')?.history).toContainEqual(expect.objectContaining({ event: 'prediction_confirmed', prediction: '缓存穿透' }))
+      } finally { sessions.close(); vectors.close() }
+    }
+  })
+
+  test('a merged observation group does not borrow wording from other sessions or anchors to confirm the current role prediction', async () => {
+    const customVectors: Record<string, Float32Array> = {
+      // Anchor/other-session wording sits at 0°; current session wording at 35° (sim=0.819 >= 0.75 with anchor);
+      // Backend prediction sits at -35° (sim=0.819 >= 0.75 with anchor, but sim=cos(70°)=0.342 < 0.75 with current session!).
+      '旧会话原文': Float32Array.from([1, 0, 0]),
+      '当前后端会话原文': Float32Array.from([Math.cos(35 * Math.PI / 180), Math.sin(35 * Math.PI / 180), 0]),
+      '后端岗位预测': Float32Array.from([Math.cos(-35 * Math.PI / 180), Math.sin(-35 * Math.PI / 180), 0]),
+      // Two marked sessions in one merge group: platform session matches backend prediction directly, backend session does not.
+      '平台会话原文': Float32Array.from([1, 0, 0]),
+      '后端会话原文': Float32Array.from([Math.cos(35 * Math.PI / 180), Math.sin(35 * Math.PI / 180), 0]),
+    }
+
+    // Case 1: Unmarked anchor + marked backend session.
+    {
+      const { service, repository, sessions, vectors, embeddings } = await fixture([])
+      embeddings.embed = async (_ctx, texts) => texts.map(t => customVectors[t] ?? Float32Array.from([0, 0, 1]))
+      const initial = defaultProfile()
+      initial.session_extractions = {
+        'backend-s': { session_summary: '后端复盘', weak_points: [{ point: '当前后端会话原文', topic: 'python' }], strong_points: [], behavior_signals: [] },
+      }
+      initial.weak_points = [
+        { point: '旧会话原文', topic: 'python', source: 'observed', first_seen: day(1), times_seen: 1 },
+        { point: '当前后端会话原文', topic: 'python', source: 'observed', first_seen: day(2), times_seen: 1, needs_reconcile: ['backend-s'] },
+        { point: '后端岗位预测', topic: '后端岗', source: 'predicted', first_seen: '2026-01-01T00:00:00Z', last_seen: day(1) },
+      ]
+      await repository.save('user-a', initial)
+      await sessions.create({ sessionId: 'backend-s', userId: 'user-a', mode: 'resume', meta: { target_role: '后端岗' } })
+      try {
+        await service.afterReview({ userId: 'user-a', session: reviewedSession({ session_id: 'backend-s', mode: 'resume', topic: null, meta: { target_role: '后端岗' }, questions: [], scores: [] }) })
+        const stored = (await repository.load('user-a')).weak_points
+        expect(stored.filter(p => p.source !== 'predicted')).toHaveLength(1)
+        expect(stored.find(p => p.source !== 'predicted')).toMatchObject({ point: '旧会话原文', times_seen: 2 })
+        // 后端岗位预测 MUST NOT be confirmed via 旧会话原文 because backend-s itself only extracted 当前后端会话原文 (sim=0.342 < 0.75).
+        expect(stored.some(p => p.source === 'predicted' && p.point === '后端岗位预测')).toBeTrue()
+      } finally { sessions.close(); vectors.close() }
+    }
+
+    // Case 2: Two marked sessions (平台岗 + 后端岗) merged together; 后端岗 must not borrow 平台岗's wording to confirm 后端岗位预测.
+    {
+      const { service, repository, sessions, vectors, embeddings } = await fixture([])
+      embeddings.embed = async (_ctx, texts) => texts.map(t => customVectors[t] ?? Float32Array.from([0, 0, 1]))
+      const initial = defaultProfile()
+      initial.session_extractions = {
+        'platform-s': { session_summary: '平台复盘', weak_points: [{ point: '平台会话原文', topic: 'python' }], strong_points: [], behavior_signals: [] },
+        'backend-s': { session_summary: '后端复盘', weak_points: [{ point: '后端会话原文', topic: 'python' }], strong_points: [], behavior_signals: [] },
+      }
+      initial.weak_points = [
+        { point: '平台会话原文', topic: 'python', source: 'observed', first_seen: day(1), times_seen: 1, needs_reconcile: ['platform-s'] },
+        { point: '后端会话原文', topic: 'python', source: 'observed', first_seen: day(2), times_seen: 1, needs_reconcile: ['backend-s'] },
+        { point: '后端岗位预测', topic: '后端岗', source: 'predicted', first_seen: '2026-01-01T00:00:00Z', last_seen: day(1) },
+      ]
+      await repository.save('user-a', initial)
+      await sessions.create({ sessionId: 'platform-s', userId: 'user-a', mode: 'resume', meta: { target_role: '平台岗' } })
+      await sessions.create({ sessionId: 'backend-s', userId: 'user-a', mode: 'resume', meta: { target_role: '后端岗' } })
+      try {
+        await service.afterReview({ userId: 'user-a', session: reviewedSession({ session_id: 'backend-s', mode: 'resume', topic: null, meta: { target_role: '后端岗' }, questions: [], scores: [] }) })
+        const stored = (await repository.load('user-a')).weak_points
+        expect(stored.filter(p => p.source !== 'predicted')).toHaveLength(1)
+        expect(stored.some(p => p.source === 'predicted' && p.point === '后端岗位预测')).toBeTrue()
+      } finally { sessions.close(); vectors.close() }
+    }
+  })
+
+  test('loads topic catalogue aliases even when only strong points need reconciliation', async () => {
+    const topics = { python: { name: 'Python 解释器', dir: 'python_materials', icon: '' } }
+    const { service, repository, sessions, vectors } = await fixture([], topics)
+    const initial = defaultProfile()
+    initial.session_extractions = {
+      'strong-only': { session_summary: '仅强项待补偿', weak_points: [], strong_points: [{ point: '全局解释器锁调优', topic: 'Python 解释器' }], behavior_signals: [] },
+    }
+    initial.strong_points = [
+      { point: 'GIL 调优', topic: 'python', first_seen: day(1) },
+      { point: '全局解释器锁调优', topic: 'Python 解释器', first_seen: day(2), needs_reconcile: ['strong-only'] },
+      { point: '全局解释器锁调优', topic: 'database', first_seen: day(2), needs_reconcile: ['strong-only'] },
+    ]
+    await repository.save('user-a', initial)
+    try {
+      const result = await service.afterReview({ userId: 'user-a', session: reviewedSession({ session_id: 'strong-only' }) })
+      expect(result.needsRetry).toBeFalse()
+      const stored = await repository.load('user-a')
+      expect(stored.strong_points.map(p => `${p.point}:${p.topic}`)).toEqual([
+        'GIL 调优:python',
+        '全局解释器锁调优:database',
+      ])
+      expect(stored.strong_points.every(p => p.needs_reconcile === undefined)).toBeTrue()
+    } finally { sessions.close(); vectors.close() }
+  })
 })

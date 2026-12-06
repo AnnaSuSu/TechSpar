@@ -513,16 +513,28 @@ function isExplicitExtractionSession(source: WeakPoint, sessionId: string, profi
   return true
 }
 
+export type SessionRoleResolution =
+  | { status: 'known'; role: string }
+  | { status: 'unknown' }
+
 function matchUniquePrediction(
   queryTexts: readonly string[],
-  role: string,
+  roleResolution: SessionRoleResolution,
   predictions: readonly WeakPoint[],
   vectors: ReadonlyMap<string, Float32Array>,
 ): WeakPoint | undefined {
-  const groups = role && role !== '综合' ? [
-    predictions.filter(point => predictionKey(point.topic, '') === predictionKey(role, '')),
-    predictions.filter(point => !text(point.topic) || text(point.topic) === '综合'),
-  ] : [predictions]
+  const unlabelled = predictions.filter(point => !text(point.topic) || text(point.topic) === '综合')
+  let groups: ReadonlyArray<readonly WeakPoint[]>
+  if (roleResolution.status === 'unknown') {
+    groups = [unlabelled]
+  } else if (roleResolution.role && roleResolution.role !== '综合') {
+    groups = [
+      predictions.filter(point => predictionKey(point.topic, '') === predictionKey(roleResolution.role, '')),
+      unlabelled,
+    ]
+  } else {
+    groups = [predictions]
+  }
   const identities = new Set(queryTexts.map(normalizePredictionText).filter(Boolean))
   for (const group of groups) {
     if (!group.length) continue
@@ -580,7 +592,7 @@ function rewriteConsolidates(
 
 export type ReconcileResult = {
   touchedSessions: string[]
-  readyToClearOtherSessions: string[]
+  pendingClearSessions: string[]
   hasRemainingForCurrent: boolean
 }
 
@@ -589,12 +601,13 @@ export function reconcileProfile(
   options: {
     vectors: ReadonlyMap<string, Float32Array>
     topics: TopicMap
-    sessionRoles: ReadonlyMap<string, string>
+    sessionRoles: ReadonlyMap<string, SessionRoleResolution>
     currentSessionId: string
+    includeCurrentInPendingClear?: boolean
     now: string
   },
 ): ReconcileResult {
-  const { vectors, topics, sessionRoles, currentSessionId, now } = options
+  const { vectors, topics, sessionRoles, currentSessionId, includeCurrentInPendingClear = false, now } = options
   const owners = topicOwners(topics)
   const sessionByDay = legacySessionByDay(profile)
   const scoredSessions = linkedScoreSessions(profile)
@@ -615,16 +628,21 @@ export function reconcileProfile(
     const primary = group[0]!.item
     replacedWeak.set(primary, merged)
     for (const node of group.slice(1)) removedWeak.add(node.item)
-    const queryTexts = [...new Set(group.map(node => node.item.point))]
-    const claimedSessions = new Set<string>()
+    // Each session can only confirm predictions using texts explicitly extracted
+    // in that same session, never borrowing wording from other sessions or anchors.
+    const sessionTexts = new Map<string, Set<string>>()
     for (const node of group) {
       for (const sid of reconcileSessionIds(node.item)) {
         touchedSessions.add(sid)
-        if (!claimedSessions.has(sid) && isExplicitExtractionSession(node.item, sid, profile)) {
-          claimedSessions.add(sid)
-          claims.push({ target: merged, queryTexts, sessionId: sid })
+        if (isExplicitExtractionSession(node.item, sid, profile)) {
+          const texts = sessionTexts.get(sid) ?? new Set<string>()
+          texts.add(node.item.point)
+          sessionTexts.set(sid, texts)
         }
       }
+    }
+    for (const [sid, texts] of sessionTexts) {
+      claims.push({ target: merged, queryTexts: [...texts], sessionId: sid })
     }
   }
 
@@ -654,8 +672,8 @@ export function reconcileProfile(
   if (predictions.length && claims.length) {
     const predictionClaimants = new Map<WeakPoint, Set<WeakPoint>>()
     for (const claim of claims) {
-      const role = sessionRoles.get(claim.sessionId) || ''
-      const matched = matchUniquePrediction(claim.queryTexts, role, predictions, vectors)
+      const roleResolution = sessionRoles.get(claim.sessionId) ?? { status: 'unknown' }
+      const matched = matchUniquePrediction(claim.queryTexts, roleResolution, predictions, vectors)
       if (!matched) continue
       const targets = predictionClaimants.get(matched) ?? new Set<WeakPoint>()
       targets.add(claim.target)
@@ -701,28 +719,30 @@ export function reconcileProfile(
   }
   profile.strong_points = strongBefore.filter(point => !removedStrong.has(point))
 
-  // Phase 4: Identify reconciled sessions ready for metadata clearing.
+  // Phase 4: Track reconciled sessions until their profile_extract_failed flag is cleared.
   const remainingReconcile = pendingReconcileSessions(profile)
-  const readyToClearOtherSessions: string[] = []
+  const pendingClearSessions: string[] = []
   const extractions = isObjectRecord(profile.session_extractions) ? profile.session_extractions as Record<string, unknown> : undefined
   for (const sessionId of touchedSessions) {
-    if (remainingReconcile.has(sessionId) || profile._pending_memory?.[sessionId]) continue
-    if (extractions && Object.hasOwn(extractions, sessionId)) {
+    if (remainingReconcile.has(sessionId)) continue
+    if (sessionId !== currentSessionId || includeCurrentInPendingClear) {
+      pendingClearSessions.push(sessionId)
+    }
+    if (!profile._pending_memory?.[sessionId] && extractions && Object.hasOwn(extractions, sessionId)) {
       const cached = extractions[sessionId]
       delete extractions[sessionId]
       extractions[sessionId] = cached
     }
-    if (sessionId !== currentSessionId) readyToClearOtherSessions.push(sessionId)
   }
-  if (readyToClearOtherSessions.length) {
+  if (pendingClearSessions.length) {
     const existing = Array.isArray(profile._pending_reconcile_clear)
       ? profile._pending_reconcile_clear.filter((value): value is string => typeof value === 'string' && Boolean(value.trim()))
       : []
-    profile._pending_reconcile_clear = [...new Set([...existing, ...readyToClearOtherSessions])]
+    profile._pending_reconcile_clear = [...new Set([...existing, ...pendingClearSessions])]
   }
   return {
     touchedSessions: [...touchedSessions],
-    readyToClearOtherSessions,
+    pendingClearSessions,
     hasRemainingForCurrent: remainingReconcile.has(currentSessionId),
   }
 }
