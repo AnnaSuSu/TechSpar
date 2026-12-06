@@ -409,16 +409,32 @@ export class InterviewService implements InterviewUseCases {
 
   private async updateProfile(session: InterviewSession, context: RequestContext): Promise<void> {
     if (!this.deps.profile.afterReview) return
+    let profileResult: Awaited<ReturnType<NonNullable<InterviewDependencies['profile']['afterReview']>>>
     try {
-      const result = await this.deps.profile.afterReview({ userId: session.user_id, session, context })
+      profileResult = await this.deps.profile.afterReview({ userId: session.user_id, session, context, deferCurrentClear: true })
       await assertContextActive(context)
-      const metrics = session.mode === 'resume' ? resumeOverall(result?.extraction) : {}
+      const metrics = session.mode === 'resume' ? resumeOverall(profileResult?.extraction) : {}
       if (Object.keys(metrics).length) await this.deps.sessions.saveReview({ sessionId: session.session_id, userId: session.user_id, review: session.review || '', scores: session.scores, weakPoints: session.weak_points, overall: { ...session.overall, ...metrics } })
       await assertContextActive(context)
-      await this.deps.sessions.updateMeta(session.session_id, session.user_id, { profile_extract_failed: Boolean(result?.needsRetry) })
+      const needsRetry = Boolean(profileResult?.needsRetry)
+      await this.deps.sessions.updateMeta(session.session_id, session.user_id, { profile_extract_failed: needsRetry })
+      if (!needsRetry && this.deps.profile.setSessionClearPending) {
+        try {
+          await this.deps.profile.setSessionClearPending({ userId: session.user_id, sessionId: session.session_id, pending: false, context })
+        } catch {
+          await assertContextActive(context)
+        }
+      }
     } catch {
       await assertContextActive(context)
       await this.deps.sessions.updateMeta(session.session_id, session.user_id, { profile_extract_failed: true })
+      if (profileResult && this.deps.profile.setSessionClearPending) {
+        try {
+          await this.deps.profile.setSessionClearPending({ userId: session.user_id, sessionId: session.session_id, pending: true, context })
+        } catch {
+          await assertContextActive(context)
+        }
+      }
     }
   }
 

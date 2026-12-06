@@ -202,6 +202,13 @@ function pendingClearSessions(profile: CandidateProfile): Set<string> {
   return new Set(profile._pending_reconcile_clear.filter((value): value is string => typeof value === 'string' && Boolean(value.trim())))
 }
 
+function addPendingClear(profile: CandidateProfile, sessionId: string): void {
+  const existing = Array.isArray(profile._pending_reconcile_clear)
+    ? profile._pending_reconcile_clear.filter((value): value is string => typeof value === 'string' && Boolean(value.trim()))
+    : []
+  profile._pending_reconcile_clear = [...new Set([...existing, sessionId])]
+}
+
 function trimExtractions(profile: CandidateProfile): void {
   const extractions = object(profile.session_extractions)
   const pendingReconcile = pendingReconcileSessions(profile)
@@ -602,7 +609,7 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
     } catch { return [] }
   }
 
-  private async projectSessionMemory(userId: string, sessionId: string, pending: PendingProfileMemory | undefined, context: RequestContext): Promise<void> {
+  private async projectSessionMemory(userId: string, sessionId: string, pending: PendingProfileMemory | undefined, context: RequestContext, deferCurrentClear = false): Promise<void> {
     if (!pending) return
     const entries = pending.entries.filter(entry => entry.chunkType !== 'weak_point')
     // Unlike optional semantic matching, this write must succeed as a whole or remain retryable.
@@ -623,6 +630,9 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
       if (!Object.keys(profile._pending_memory || {}).length) delete profile._pending_memory
       // Keep a just-recovered session in the recent completed cache, even if it failed long ago.
       const extractions = object(profile.session_extractions)
+      if (deferCurrentClear && Object.hasOwn(extractions, sessionId) && !pendingReconcileSessions(profile).has(sessionId)) {
+        addPendingClear(profile, sessionId)
+      }
       if (Object.hasOwn(extractions, sessionId)) {
         const extraction = extractions[sessionId]
         delete extractions[sessionId]
@@ -632,7 +642,48 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
     })
   }
 
+  async setSessionClearPending(input: { userId: string; sessionId: string; pending: boolean; context?: RequestContext }): Promise<void> {
+    const context = this.context(input.userId, `clear-state:${input.sessionId}`, input.context)
+    await assertContextActive(context)
+    const snapshot = await this.profile(input.userId)
+    const isPending = pendingClearSessions(snapshot).has(input.sessionId)
+    if (!input.pending) {
+      if (!isPending) return
+      await this.updateProfile(input.userId, async (profile) => {
+        await assertContextActive(context)
+        if (pendingReconcileSessions(profile).has(input.sessionId) || profile._pending_memory?.[input.sessionId]) return
+        const remaining = (profile._pending_reconcile_clear || []).filter(sessionId => sessionId !== input.sessionId)
+        if (remaining.length) profile._pending_reconcile_clear = remaining
+        else delete profile._pending_reconcile_clear
+        const extractions = object(profile.session_extractions)
+        if (Object.hasOwn(extractions, input.sessionId)) {
+          const cached = extractions[input.sessionId]
+          delete extractions[input.sessionId]
+          extractions[input.sessionId] = cached
+        }
+        trimExtractions(profile)
+      })
+      return
+    }
+    if (
+      isPending
+      || !Object.hasOwn(object(snapshot.session_extractions), input.sessionId)
+      || pendingReconcileSessions(snapshot).has(input.sessionId)
+      || snapshot._pending_memory?.[input.sessionId]
+    ) return
+    await this.updateProfile(input.userId, async (profile) => {
+      await assertContextActive(context)
+      if (
+        !Object.hasOwn(object(profile.session_extractions), input.sessionId)
+        || pendingReconcileSessions(profile).has(input.sessionId)
+        || profile._pending_memory?.[input.sessionId]
+      ) return
+      addPendingClear(profile, input.sessionId)
+    })
+  }
+
   private async flushPendingReconcileClear(userId: string, currentSessionId: string, skipCurrent: boolean, context: RequestContext): Promise<boolean> {
+    if (typeof this.deps.sessions?.updateMeta !== 'function') return false
     const snapshot = await this.profile(userId)
     const pending = Array.isArray(snapshot._pending_reconcile_clear)
       ? [...new Set(snapshot._pending_reconcile_clear.filter((value): value is string => typeof value === 'string' && Boolean(value.trim())))]
@@ -643,6 +694,7 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
     if (!ready.length) return false
     const others = ready.filter(sessionId => sessionId !== currentSessionId)
     const includeCurrent = !skipCurrent && ready.includes(currentSessionId)
+    if (!others.length && !includeCurrent) return false
     const cleared: string[] = []
     let anyFailed = false
     for (const sessionId of others) {
@@ -686,9 +738,9 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
     return anyFailed
   }
 
-  private async reconcile(userId: string, currentSession: InterviewSession, context: RequestContext): Promise<{ failed: boolean }> {
+  private async reconcile(userId: string, currentSession: InterviewSession, context: RequestContext, deferCurrentClear = false): Promise<{ failed: boolean }> {
     const currentSessionId = currentSession.session_id
-    const includeCurrentInPendingClear = typeof this.deps.sessions?.updateMeta === 'function'
+    const includeCurrentInPendingClear = deferCurrentClear || typeof this.deps.sessions?.updateMeta === 'function'
     const roleOf = (saved: InterviewSession): string =>
       (saved.mode === 'resume' ? text(saved.meta.target_role) : '') || text(saved.meta.position)
     let reconcileFailed = false
@@ -699,9 +751,13 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
       if (!plan.hasMarkedWeak && !plan.hasMarkedStrong) break
 
       let topics: TopicMap = {}
-      if (plan.hasMarkedWeak || plan.hasMarkedStrong) {
-        try { topics = await this.deps.knowledgeStore.loadTopics(userId) }
-        catch { await assertContextActive(context) }
+      if (typeof this.deps.knowledgeStore?.loadTopics === 'function') {
+        try { topics = (await this.deps.knowledgeStore.loadTopics(userId)) || {} }
+        catch {
+          await assertContextActive(context)
+          reconcileFailed = true
+          break
+        }
       }
       const sessionRoles = new Map<string, SessionRoleResolution>()
       let roleLookupFailed = false
@@ -760,7 +816,7 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
         throw error
       }
     }
-    const clearFailed = await this.flushPendingReconcileClear(userId, currentSessionId, reconcileFailed, context)
+    const clearFailed = await this.flushPendingReconcileClear(userId, currentSessionId, reconcileFailed || deferCurrentClear, context)
     return { failed: reconcileFailed || clearFailed }
   }
 
@@ -964,23 +1020,24 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
     })
   }
 
-  async afterReview(input: { userId: string; session: InterviewSession; context?: RequestContext }): Promise<AfterReviewResult> {
+  async afterReview(input: { userId: string; session: InterviewSession; context?: RequestContext; deferCurrentClear?: boolean }): Promise<AfterReviewResult> {
     const context = this.context(input.userId, input.session.session_id, input.context)
+    const deferCurrentClear = Boolean(input.deferCurrentClear)
     await assertContextActive(context)
     const before = await this.profile(input.userId)
     const cached = object(object(before.session_extractions)[input.session.session_id])
     if (Object.hasOwn(object(before.session_extractions), input.session.session_id)) {
-      const reconciled = await this.reconcile(input.userId, input.session, context)
+      const reconciled = await this.reconcile(input.userId, input.session, context, deferCurrentClear)
       const current = await this.profile(input.userId)
       const hadPendingMemory = Boolean(current._pending_memory?.[input.session.session_id])
-      await this.projectSessionMemory(input.userId, input.session.session_id, current._pending_memory?.[input.session.session_id], context)
-      const postClearFailed = hadPendingMemory ? await this.flushPendingReconcileClear(input.userId, input.session.session_id, reconciled.failed, context) : false
+      await this.projectSessionMemory(input.userId, input.session.session_id, current._pending_memory?.[input.session.session_id], context, deferCurrentClear)
+      const postClearFailed = hadPendingMemory ? await this.flushPendingReconcileClear(input.userId, input.session.session_id, reconciled.failed || deferCurrentClear, context) : false
       const latest = await this.profile(input.userId)
       const needsRetry = reconciled.failed
         || postClearFailed
         || pendingReconcileSessions(latest).has(input.session.session_id)
         || Boolean(latest._pending_memory?.[input.session.session_id])
-        || pendingClearSessions(latest).has(input.session.session_id)
+        || (!deferCurrentClear && pendingClearSessions(latest).has(input.session.session_id))
       return { extraction: object(object(latest.session_extractions)[input.session.session_id] ?? cached), needsRetry }
     }
     const transcript = input.session.transcript.map((message) => `${message.role === 'user' ? '候选人' : '面试官'}: ${message.content}`).join('\n')
@@ -1181,11 +1238,13 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
       return { extraction: extraction!, pending, appliedAt: now, cacheHit: false, needsReconcile }
     })
 
-    await this.projectSessionMemory(input.userId, input.session.session_id, applied.pending, context)
+    await this.projectSessionMemory(input.userId, input.session.session_id, applied.pending, context, deferCurrentClear)
     if (applied.appliedAt && !applied.needsReconcile) await this.consolidate(input.userId, applied.appliedAt, context)
     const latest = applied.needsReconcile || applied.cacheHit ? await this.profile(input.userId) : undefined
     const needsRetry = latest
-      ? pendingReconcileSessions(latest).has(input.session.session_id) || Boolean(latest._pending_memory?.[input.session.session_id])
+      ? pendingReconcileSessions(latest).has(input.session.session_id)
+        || Boolean(latest._pending_memory?.[input.session.session_id])
+        || (!deferCurrentClear && pendingClearSessions(latest).has(input.session.session_id))
       : false
     return { extraction: applied.extraction, needsRetry }
   }

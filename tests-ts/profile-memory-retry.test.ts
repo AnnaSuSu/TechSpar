@@ -1294,4 +1294,219 @@ describe('embedding failure compensation and retry reconciliation', () => {
     expect((await f.sessions.get('both-fail', 'user-a'))?.meta.profile_extract_failed).toBeFalse()
     expect(f.llmCalls()).toBe(2)
   })
+
+  test('writes current session clear state at most once and stays pinned past 100+ sessions when resume saveReview or recording updateMeta fails after reconcile', async () => {
+    // 1. Resume mode: saveReview failure right after reconcile must NOT unpin current session.
+    {
+      const resumeReply = {
+        session_summary: '简历面试复盘',
+        weak_points: [{ point: '全局解释器锁', topic: 'python', score: 4 }],
+        strong_points: [],
+        behavior_signals: [],
+        avg_score: 7.2,
+        dimension_scores: { technical_depth: 7, project_articulation: 7, communication: 8, problem_solving: 7 },
+      }
+      const f = await reconcileFixture({
+        replies: [
+          resumeReply,
+          { session_summary: '后续会话', weak_points: [], strong_points: [], behavior_signals: [], avg_score: 8 },
+        ],
+      })
+      const initial = defaultProfile()
+      initial.weak_points = [{ point: 'GIL 机制', topic: 'python', source: 'observed', first_seen: '2026-04-01T00:00:00.000Z', times_seen: 1 }]
+      await f.repository.save('user-a', initial)
+      await f.sessions.create({ sessionId: 'resume-meta-fail', userId: 'user-a', mode: 'resume', meta: { target_role: '后端工程师' } })
+      await f.sessions.saveReview({ sessionId: 'resume-meta-fail', userId: 'user-a', review: '简历复盘正文' })
+
+      const tasks: InterviewDependencies['tasks'] = {
+        async enqueue(input) { return { task_id: input.taskId, user_id: input.userId, type: input.type, payload: input.payload, status: 'pending', result: null, error: null, attempts: 0, created_at: '', updated_at: '' } },
+        async get() { return undefined },
+      }
+      let clearCalls = 0
+      let failSaveReviewOnce = false
+      const originalUpdateMeta = f.sessions.updateMeta.bind(f.sessions)
+      const originalSaveReview = f.sessions.saveReview.bind(f.sessions)
+      f.sessions.updateMeta = async (sessionId, userId, patch) => {
+        if (sessionId === 'resume-meta-fail' && patch.profile_extract_failed === false) clearCalls += 1
+        return originalUpdateMeta(sessionId, userId, patch)
+      }
+      f.sessions.saveReview = async (input) => {
+        if (failSaveReviewOnce && input.sessionId === 'resume-meta-fail') {
+          failSaveReviewOnce = false
+          throw new Error('synthetic resume saveReview failure')
+        }
+        return originalSaveReview(input)
+      }
+      const interview = new InterviewService({
+        sessions: f.sessions, tasks,
+        ai: { async complete() { throw new Error('Must not regenerate') }, async *stream() {} },
+        profile: f.service,
+        states: unavailable as InterviewDependencies['states'],
+        ids: { next: () => 'unused' },
+        resume: unavailable as InterviewDependencies['resume'],
+        knowledge: unavailable as InterviewDependencies['knowledge'],
+        knowledgeStore: unavailable as InterviewDependencies['knowledgeStore'],
+        settings: unavailable as InterviewDependencies['settings'],
+      })
+
+      f.setUpdateFailure('throw')
+      await interview.runReviewTask({ task_id: 'resume-meta-fail', user_id: 'user-a', type: 'resume_review', payload: { profile_only: true }, status: 'running', result: null, error: null, attempts: 1, created_at: '', updated_at: '' })
+      expect((await f.sessions.get('resume-meta-fail', 'user-a'))?.meta.profile_extract_failed).toBeTrue()
+
+      // Retry reconciles cleanly, then fails in caller's saveReview before updateMeta(false).
+      f.setUpdateFailure('none')
+      failSaveReviewOnce = true
+      await interview.runReviewTask({ task_id: 'resume-meta-fail', user_id: 'user-a', type: 'resume_review', payload: { profile_only: true }, status: 'running', result: null, error: null, attempts: 2, created_at: '', updated_at: '' })
+      expect(clearCalls).toBe(0)
+      const afterFail = await f.repository.load('user-a')
+      expect(afterFail.weak_points).toHaveLength(1)
+      expect(afterFail.weak_points[0]?.times_seen).toBe(2)
+      expect(afterFail._pending_reconcile_clear).toEqual(['resume-meta-fail'])
+      expect((await f.sessions.get('resume-meta-fail', 'user-a'))?.meta.profile_extract_failed).toBeTrue()
+
+      // Over 100 completed sessions run and trigger trimExtractions; resume-meta-fail stays pinned.
+      await f.repository.update('user-a', profile => {
+        const cache = profile.session_extractions as Record<string, unknown>
+        for (let i = 0; i < 110; i += 1) cache[`resume-later-${i}`] = { session_summary: 'done' }
+      })
+      await f.service.afterReview({ userId: 'user-a', session: makeSession({ session_id: 'trim-resume', questions: [], scores: [] }) })
+      expect(((await f.repository.load('user-a')).session_extractions as Record<string, unknown>)['resume-meta-fail']).toBeDefined()
+
+      // Final retry persists metrics, calls updateMeta(false) ONCE, and clears pin without re-extracting.
+      await interview.runReviewTask({ task_id: 'resume-meta-fail', user_id: 'user-a', type: 'resume_review', payload: { profile_only: true }, status: 'running', result: null, error: null, attempts: 3, created_at: '', updated_at: '' })
+      expect(clearCalls).toBe(1)
+      const done = await f.repository.load('user-a')
+      expect(done.weak_points).toHaveLength(1)
+      expect(done.weak_points[0]?.times_seen).toBe(2)
+      expect(done.stats.total_sessions).toBe(2)
+      expect(done._pending_reconcile_clear).toBeUndefined()
+      const savedSession = await f.sessions.get('resume-meta-fail', 'user-a')
+      expect(savedSession?.meta.profile_extract_failed).toBeFalse()
+      expect(savedSession?.overall).toMatchObject({ avg_score: 7.2, dimension_scores: resumeReply.dimension_scores })
+      expect(f.llmCalls()).toBe(2)
+    }
+
+    // 2. RecordingService (copilot/recording): single updateMeta(false) write; failure keeps session pinned past 100+ sessions.
+    {
+      const f = await reconcileFixture({
+        replies: [
+          { session_summary: '录音复盘', weak_points: [{ point: '全局解释器锁', topic: 'python', score: 4 }], strong_points: [], behavior_signals: [], avg_score: 4 },
+          { session_summary: '后续会话', weak_points: [], strong_points: [], behavior_signals: [], avg_score: 8 },
+        ],
+      })
+      const initial = defaultProfile()
+      initial.weak_points = [{ point: 'GIL 机制', topic: 'python', source: 'observed', first_seen: '2026-04-01T00:00:00.000Z', times_seen: 1 }]
+      await f.repository.save('user-a', initial)
+      await f.sessions.create({ sessionId: 'rec-meta-fail', userId: 'user-a', mode: 'recording' })
+      await f.sessions.saveReview({ sessionId: 'rec-meta-fail', userId: 'user-a', review: '录音复盘正文' })
+
+      const tasks: InterviewDependencies['tasks'] = {
+        async enqueue(input) { return { task_id: input.taskId, user_id: input.userId, type: input.type, payload: input.payload, status: 'pending', result: null, error: null, attempts: 0, created_at: '', updated_at: '' } },
+        async get() { return undefined },
+      }
+      let clearAttempts = 0
+      let failClearOnce = false
+      const originalUpdateMeta = f.sessions.updateMeta.bind(f.sessions)
+      f.sessions.updateMeta = async (sessionId, userId, patch) => {
+        if (sessionId === 'rec-meta-fail' && patch.profile_extract_failed === false) {
+          clearAttempts += 1
+          if (failClearOnce) {
+            failClearOnce = false
+            throw new Error('synthetic recording updateMeta failure')
+          }
+        }
+        return originalUpdateMeta(sessionId, userId, patch)
+      }
+      const recording = new RecordingService({
+        sessions: f.sessions, tasks,
+        ai: { async complete() { throw new Error('Must not regenerate') }, async *stream() {} },
+        profile: f.service,
+        ids: { next: () => 'unused' },
+        transcription: { async transcribe() { throw new Error('Must not transcribe') } },
+      })
+
+      f.setUpdateFailure('throw')
+      await recording.runAnalysisTask({ task_id: 'rec-meta-fail', user_id: 'user-a', type: 'recording_review', payload: { profile_only: true }, status: 'running', result: null, error: null, attempts: 1, created_at: '', updated_at: '' })
+      expect((await f.sessions.get('rec-meta-fail', 'user-a'))?.meta.profile_extract_failed).toBeTrue()
+
+      f.setUpdateFailure('none')
+      failClearOnce = true
+      await recording.runAnalysisTask({ task_id: 'rec-meta-fail', user_id: 'user-a', type: 'recording_review', payload: { profile_only: true }, status: 'running', result: null, error: null, attempts: 2, created_at: '', updated_at: '' })
+      expect(clearAttempts).toBe(1)
+      expect((await f.repository.load('user-a'))._pending_reconcile_clear).toEqual(['rec-meta-fail'])
+      expect((await f.sessions.get('rec-meta-fail', 'user-a'))?.meta.profile_extract_failed).toBeTrue()
+
+      await f.repository.update('user-a', profile => {
+        const cache = profile.session_extractions as Record<string, unknown>
+        for (let i = 0; i < 110; i += 1) cache[`rec-later-${i}`] = { session_summary: 'done' }
+      })
+      await f.service.afterReview({ userId: 'user-a', session: makeSession({ session_id: 'trim-rec', questions: [], scores: [] }) })
+      expect(((await f.repository.load('user-a')).session_extractions as Record<string, unknown>)['rec-meta-fail']).toBeDefined()
+
+      await recording.runAnalysisTask({ task_id: 'rec-meta-fail', user_id: 'user-a', type: 'recording_review', payload: { profile_only: true }, status: 'running', result: null, error: null, attempts: 3, created_at: '', updated_at: '' })
+      expect(clearAttempts).toBe(2)
+      const done = await f.repository.load('user-a')
+      expect(done.weak_points).toHaveLength(1)
+      expect(done.weak_points[0]?.times_seen).toBe(2)
+      expect(done.stats.total_sessions).toBe(2)
+      expect(done._pending_reconcile_clear).toBeUndefined()
+      expect((await f.sessions.get('rec-meta-fail', 'user-a'))?.meta.profile_extract_failed).toBeFalse()
+      expect(f.llmCalls()).toBe(2)
+    }
+
+    // 3. Fresh review (no needs_reconcile) where caller's updateMeta(false) fails right after memory projection.
+    {
+      const f = await reconcileFixture({
+        replies: [
+          { session_summary: '正常提取', weak_points: [{ point: '缓存雪崩', topic: 'cache', score: 4 }], strong_points: [], behavior_signals: [], avg_score: 4 },
+          { session_summary: '后续会话', weak_points: [], strong_points: [], behavior_signals: [], avg_score: 8 },
+        ],
+      })
+      await f.sessions.create({ sessionId: 'fresh-meta-fail', userId: 'user-a', mode: 'topic_drill', topic: 'cache' })
+      await f.sessions.saveReview({ sessionId: 'fresh-meta-fail', userId: 'user-a', review: '复盘' })
+      const tasks: InterviewDependencies['tasks'] = {
+        async enqueue(input) { return { task_id: input.taskId, user_id: input.userId, type: input.type, payload: input.payload, status: 'pending', result: null, error: null, attempts: 0, created_at: '', updated_at: '' } },
+        async get() { return undefined },
+      }
+      let failClearOnce = true
+      const originalUpdateMeta = f.sessions.updateMeta.bind(f.sessions)
+      f.sessions.updateMeta = async (sessionId, userId, patch) => {
+        if (failClearOnce && sessionId === 'fresh-meta-fail' && patch.profile_extract_failed === false) {
+          failClearOnce = false
+          throw new Error('synthetic fresh updateMeta failure')
+        }
+        return originalUpdateMeta(sessionId, userId, patch)
+      }
+      const interview = new InterviewService({
+        sessions: f.sessions, tasks,
+        ai: { async complete() { throw new Error('Must not regenerate') }, async *stream() {} },
+        profile: f.service,
+        states: unavailable as InterviewDependencies['states'],
+        ids: { next: () => 'unused' },
+        resume: unavailable as InterviewDependencies['resume'],
+        knowledge: unavailable as InterviewDependencies['knowledge'],
+        knowledgeStore: unavailable as InterviewDependencies['knowledgeStore'],
+        settings: unavailable as InterviewDependencies['settings'],
+      })
+
+      await interview.runReviewTask({ task_id: 'fresh-meta-fail', user_id: 'user-a', type: 'drill_review', payload: { profile_only: true }, status: 'running', result: null, error: null, attempts: 1, created_at: '', updated_at: '' })
+      expect((await f.sessions.get('fresh-meta-fail', 'user-a'))?.meta.profile_extract_failed).toBeTrue()
+      expect((await f.repository.load('user-a'))._pending_reconcile_clear).toEqual(['fresh-meta-fail'])
+
+      await f.repository.update('user-a', profile => {
+        const cache = profile.session_extractions as Record<string, unknown>
+        for (let i = 0; i < 110; i += 1) cache[`fresh-later-${i}`] = { session_summary: 'done' }
+      })
+      await f.service.afterReview({ userId: 'user-a', session: makeSession({ session_id: 'trim-fresh', questions: [], scores: [] }) })
+      expect(((await f.repository.load('user-a')).session_extractions as Record<string, unknown>)['fresh-meta-fail']).toBeDefined()
+
+      await interview.runReviewTask({ task_id: 'fresh-meta-fail', user_id: 'user-a', type: 'drill_review', payload: { profile_only: true }, status: 'running', result: null, error: null, attempts: 2, created_at: '', updated_at: '' })
+      const done = await f.repository.load('user-a')
+      expect(done.stats.total_sessions).toBe(2)
+      expect(done.weak_points[0]?.times_seen).toBe(1)
+      expect(done._pending_reconcile_clear).toBeUndefined()
+      expect((await f.sessions.get('fresh-meta-fail', 'user-a'))?.meta.profile_extract_failed).toBeFalse()
+      expect(f.llmCalls()).toBe(2)
+    }
+  })
 })

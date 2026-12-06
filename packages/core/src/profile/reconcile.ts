@@ -518,7 +518,7 @@ export type SessionRoleResolution =
   | { status: 'unknown' }
 
 function matchUniquePrediction(
-  queryTexts: readonly string[],
+  query: string,
   roleResolution: SessionRoleResolution,
   predictions: readonly WeakPoint[],
   vectors: ReadonlyMap<string, Float32Array>,
@@ -535,13 +535,17 @@ function matchUniquePrediction(
   } else {
     groups = [predictions]
   }
-  const identities = new Set(queryTexts.map(normalizePredictionText).filter(Boolean))
+  const identity = normalizePredictionText(query)
+  const queryVector = vectors.get(text(query))
   for (const group of groups) {
     if (!group.length) continue
-    const exact = group.filter(candidate => identities.has(normalizePredictionText(candidate.point)))
+    const exact = identity ? group.filter(candidate => normalizePredictionText(candidate.point) === identity) : []
     if (exact.length) return exact.length === 1 ? exact[0] : undefined
-    const semantic = group.filter(candidate => queryTexts.some(query => cosineSimilarity(vectors.get(text(query)), vectors.get(text(candidate.point))) >= WEAK_POINT_SIMILARITY))
-    if (semantic.length) return semantic.length === 1 ? semantic[0] : undefined
+    const [best, next] = group
+      .map(candidate => ({ candidate, similarity: cosineSimilarity(queryVector, vectors.get(text(candidate.point))) }))
+      .filter(match => match.similarity >= WEAK_POINT_SIMILARITY)
+      .sort((left, right) => right.similarity - left.similarity)
+    if (best) return !next || best.similarity - next.similarity > 1e-6 ? best.candidate : undefined
   }
   return undefined
 }
@@ -619,7 +623,7 @@ export function reconcileProfile(
   const replacedWeak = new Map<WeakPoint, WeakPoint>()
   const removedWeak = new Set<WeakPoint>()
   const allRenames: Array<{ from: string; to: string; patterns: Set<string> }> = []
-  type ExtractionClaim = { target: WeakPoint; queryTexts: string[]; sessionId: string }
+  type ExtractionClaim = { target: WeakPoint; queryText: string; sessionId: string }
   const claims: ExtractionClaim[] = []
 
   for (const group of weakResult.safeGroups) {
@@ -630,19 +634,18 @@ export function reconcileProfile(
     for (const node of group.slice(1)) removedWeak.add(node.item)
     // Each session can only confirm predictions using texts explicitly extracted
     // in that same session, never borrowing wording from other sessions or anchors.
-    const sessionTexts = new Map<string, Set<string>>()
+    const seenClaims = new Set<string>()
     for (const node of group) {
       for (const sid of reconcileSessionIds(node.item)) {
         touchedSessions.add(sid)
         if (isExplicitExtractionSession(node.item, sid, profile)) {
-          const texts = sessionTexts.get(sid) ?? new Set<string>()
-          texts.add(node.item.point)
-          sessionTexts.set(sid, texts)
+          const key = `${sid}\0${node.item.point}`
+          if (!seenClaims.has(key)) {
+            seenClaims.add(key)
+            claims.push({ target: merged, queryText: node.item.point, sessionId: sid })
+          }
         }
       }
-    }
-    for (const [sid, texts] of sessionTexts) {
-      claims.push({ target: merged, queryTexts: [...texts], sessionId: sid })
     }
   }
 
@@ -655,7 +658,7 @@ export function reconcileProfile(
     for (const sid of sessions) {
       touchedSessions.add(sid)
       if (!weakResult.ambiguousNodes.has(point) && isExplicitExtractionSession(point, sid, profile)) {
-        claims.push({ target: point, queryTexts: [point.point], sessionId: sid })
+        claims.push({ target: point, queryText: point.point, sessionId: sid })
       }
     }
     delete point.needs_reconcile
@@ -673,7 +676,7 @@ export function reconcileProfile(
     const predictionClaimants = new Map<WeakPoint, Set<WeakPoint>>()
     for (const claim of claims) {
       const roleResolution = sessionRoles.get(claim.sessionId) ?? { status: 'unknown' }
-      const matched = matchUniquePrediction(claim.queryTexts, roleResolution, predictions, vectors)
+      const matched = matchUniquePrediction(claim.queryText, roleResolution, predictions, vectors)
       if (!matched) continue
       const targets = predictionClaimants.get(matched) ?? new Set<WeakPoint>()
       targets.add(claim.target)

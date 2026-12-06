@@ -57,7 +57,7 @@ async function fixture(replies: string[], topics: TopicMap = {}) {
   const resume: ProfileDependencies['resume'] = { async status() { return { has_resume: false } }, async file() { throw new Error() }, async upload() { throw new Error() }, async delete() { throw new Error() }, async text() { return '' }, async parse() { throw new Error() }, async transcribe() { throw new Error() } }
   const knowledgeStore: ProfileDependencies['knowledgeStore'] = { async loadTopics() { return topics }, async saveTopics() {}, async ensureTopic() {}, async listCore() { return [] }, async writeCore() {}, async deleteCore() { return false }, async readHighFrequency() { return '' }, async writeHighFrequency() {} }
   const service = new ProfileService({ repository, sessions, tasks, ai, embeddings, vectors, resume, knowledgeStore })
-  return { service, repository, sessions, vectors, embeddings, embeddingInputs }
+  return { service, repository, sessions, vectors, embeddings, embeddingInputs, knowledgeStore }
 }
 
 function reviewedSession(input: Partial<InterviewSession> = {}): InterviewSession {
@@ -2402,5 +2402,146 @@ describe('embedding failure reconciliation rules', () => {
       ])
       expect(stored.strong_points.every(p => p.needs_reconcile === undefined)).toBeTrue()
     } finally { sessions.close(); vectors.close() }
+  })
+
+  test('confirms the clearly highest-similarity JD prediction during reconciliation while keeping ties ambiguous', async () => {
+    const unit = (deg: number) => Float32Array.from([Math.cos(deg * Math.PI / 180), Math.sin(deg * Math.PI / 180), 0])
+    // Case 1: Two predictions in the same role group both >= 0.75, one clearly highest (~0.985 vs ~0.766).
+    {
+      const customVectors: Record<string, Float32Array> = {
+        '全局解释器锁原理': unit(0),
+        'GIL 机制': unit(10),       // cos(10°) ≈ 0.9848
+        'Python 线程锁': unit(40),  // cos(40°) ≈ 0.7660
+      }
+      const { service, repository, sessions, vectors, embeddings } = await fixture([])
+      embeddings.embed = async (_ctx, texts) => texts.map(t => customVectors[t] ?? Float32Array.from([0, 0, 1]))
+      const initial = defaultProfile()
+      initial.session_extractions = {
+        'clear-winner': { session_summary: '复盘', weak_points: [{ point: '全局解释器锁原理', topic: 'python' }], strong_points: [], behavior_signals: [] },
+      }
+      initial.weak_points = [
+        { point: 'GIL 机制', topic: '后端岗', source: 'predicted', first_seen: '2026-01-01T00:00:00Z', last_seen: day(1) },
+        { point: 'Python 线程锁', topic: '后端岗', source: 'predicted', first_seen: '2026-01-01T00:00:00Z', last_seen: day(1) },
+        { point: '全局解释器锁原理', topic: 'python', source: 'observed', first_seen: day(2), times_seen: 1, needs_reconcile: ['clear-winner'] },
+      ]
+      await repository.save('user-a', initial)
+      await sessions.create({ sessionId: 'clear-winner', userId: 'user-a', mode: 'resume', meta: { target_role: '后端岗' } })
+      try {
+        const result = await service.afterReview({ userId: 'user-a', session: reviewedSession({ session_id: 'clear-winner', mode: 'resume', topic: null, meta: { target_role: '后端岗' }, questions: [], scores: [] }) })
+        expect(result.needsRetry).toBeFalse()
+        const stored = (await repository.load('user-a')).weak_points
+        expect(stored.some(p => p.source === 'predicted' && p.point === 'GIL 机制')).toBeFalse()
+        expect(stored.some(p => p.source === 'predicted' && p.point === 'Python 线程锁')).toBeTrue()
+        const observed = stored.find(p => p.point === '全局解释器锁原理')
+        expect(observed?.history).toContainEqual(expect.objectContaining({ event: 'prediction_confirmed', role: '后端岗', prediction: 'GIL 机制' }))
+        expect(observed?.needs_reconcile).toBeUndefined()
+      } finally { sessions.close(); vectors.close() }
+    }
+
+    // Case 2: Equal-similarity tie (cos(25°) vs cos(-25°)) stays ambiguous and confirms neither prediction.
+    {
+      const customVectors: Record<string, Float32Array> = {
+        '全局解释器锁原理': unit(0),
+        '线程模型 A': unit(25),
+        '线程模型 B': unit(-25),
+      }
+      const { service, repository, sessions, vectors, embeddings } = await fixture([])
+      embeddings.embed = async (_ctx, texts) => texts.map(t => customVectors[t] ?? Float32Array.from([0, 0, 1]))
+      const initial = defaultProfile()
+      initial.session_extractions = {
+        'tie-session': { session_summary: '复盘', weak_points: [{ point: '全局解释器锁原理', topic: 'python' }], strong_points: [], behavior_signals: [] },
+      }
+      initial.weak_points = [
+        { point: '线程模型 A', topic: '后端岗', source: 'predicted', first_seen: '2026-01-01T00:00:00Z', last_seen: day(1) },
+        { point: '线程模型 B', topic: '后端岗', source: 'predicted', first_seen: '2026-01-01T00:00:00Z', last_seen: day(1) },
+        { point: '全局解释器锁原理', topic: 'python', source: 'observed', first_seen: day(2), times_seen: 1, needs_reconcile: ['tie-session'] },
+      ]
+      await repository.save('user-a', initial)
+      await sessions.create({ sessionId: 'tie-session', userId: 'user-a', mode: 'resume', meta: { target_role: '后端岗' } })
+      try {
+        const result = await service.afterReview({ userId: 'user-a', session: reviewedSession({ session_id: 'tie-session', mode: 'resume', topic: null, meta: { target_role: '后端岗' }, questions: [], scores: [] }) })
+        expect(result.needsRetry).toBeFalse()
+        const stored = (await repository.load('user-a')).weak_points
+        expect(stored.filter(p => p.source === 'predicted').map(p => p.point)).toEqual(['线程模型 A', '线程模型 B'])
+      } finally { sessions.close(); vectors.close() }
+    }
+  })
+
+  test('preserves strong-point reconciliation markers when topic catalogue loading fails and merges once catalogue recovers', async () => {
+    const topics = { python: { name: 'Python 解释器', dir: 'python_materials', icon: '' } }
+    const { service, repository, sessions, vectors, knowledgeStore } = await fixture([], topics)
+    const initial = defaultProfile()
+    initial.session_extractions = {
+      'topics-fail': { session_summary: '目录失败场次', weak_points: [], strong_points: [{ point: '全局解释器锁调优', topic: 'Python 解释器' }], behavior_signals: [] },
+    }
+    initial.strong_points = [
+      { point: 'GIL 调优', topic: 'python', first_seen: day(1) },
+      { point: '全局解释器锁调优', topic: 'Python 解释器', first_seen: day(2), needs_reconcile: ['topics-fail'] },
+    ]
+    await repository.save('user-a', initial)
+
+    let failTopics = true
+    const originalLoadTopics = knowledgeStore.loadTopics.bind(knowledgeStore)
+    knowledgeStore.loadTopics = async (userId) => {
+      if (failTopics) throw new Error('synthetic topics.json read failure')
+      return originalLoadTopics(userId)
+    }
+
+    try {
+      const failed = await service.afterReview({ userId: 'user-a', session: reviewedSession({ session_id: 'topics-fail' }) })
+      expect(failed.needsRetry).toBeTrue()
+      const stillPending = await repository.load('user-a')
+      expect(stillPending.strong_points).toHaveLength(2)
+      expect(stillPending.strong_points[1]?.needs_reconcile).toEqual(['topics-fail'])
+
+      // Once topics catalogue recovers, retry merges the aliased strong point cleanly.
+      failTopics = false
+      const recovered = await service.afterReview({ userId: 'user-a', session: reviewedSession({ session_id: 'topics-fail' }) })
+      expect(recovered.needsRetry).toBeFalse()
+      const merged = await repository.load('user-a')
+      expect(merged.strong_points).toHaveLength(1)
+      expect(merged.strong_points[0]).toMatchObject({ point: 'GIL 调优', topic: 'python' })
+      expect(merged.strong_points[0]?.needs_reconcile).toBeUndefined()
+    } finally { sessions.close(); vectors.close() }
+
+    // Also verify weak-point topic alias reconciliation preserves markers when loadTopics fails, while memory projection stays decoupled.
+    {
+      const { service, repository, sessions, vectors, knowledgeStore } = await fixture([], topics)
+      const initial = defaultProfile()
+      initial.session_extractions = {
+        'topics-fail-weak': { session_summary: '目录失败弱项场次', weak_points: [{ point: '全局解释器锁', topic: 'Python 解释器' }], strong_points: [], behavior_signals: [] },
+      }
+      initial._pending_memory = {
+        'topics-fail-weak': { createdAt: day(2), entries: [{ chunkType: 'session_summary', content: '目录失败弱项场次', topic: 'python' }] },
+      }
+      initial.weak_points = [
+        { point: 'GIL 机制', topic: 'python', source: 'observed', first_seen: day(1), times_seen: 1 },
+        { point: '全局解释器锁', topic: 'Python 解释器', source: 'observed', first_seen: day(2), times_seen: 1, needs_reconcile: ['topics-fail-weak'] },
+      ]
+      await repository.save('user-a', initial)
+
+      let failTopics = true
+      const originalLoadTopics = knowledgeStore.loadTopics.bind(knowledgeStore)
+      knowledgeStore.loadTopics = async (userId) => {
+        if (failTopics) throw new Error('synthetic topics.json read failure')
+        return originalLoadTopics(userId)
+      }
+      try {
+        const failed = await service.afterReview({ userId: 'user-a', session: reviewedSession({ session_id: 'topics-fail-weak' }) })
+        expect(failed.needsRetry).toBeTrue()
+        const mid = await repository.load('user-a')
+        expect(mid._pending_memory).toBeUndefined()
+        expect(mid.weak_points).toHaveLength(2)
+        expect(mid.weak_points[1]?.needs_reconcile).toEqual(['topics-fail-weak'])
+
+        failTopics = false
+        const recovered = await service.afterReview({ userId: 'user-a', session: reviewedSession({ session_id: 'topics-fail-weak' }) })
+        expect(recovered.needsRetry).toBeFalse()
+        const merged = await repository.load('user-a')
+        expect(merged.weak_points).toHaveLength(1)
+        expect(merged.weak_points[0]).toMatchObject({ point: 'GIL 机制', topic: 'python', times_seen: 2 })
+        expect(merged.weak_points[0]?.needs_reconcile).toBeUndefined()
+      } finally { sessions.close(); vectors.close() }
+    }
   })
 })

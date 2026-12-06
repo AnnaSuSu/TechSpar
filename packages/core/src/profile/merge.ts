@@ -218,7 +218,10 @@ export function mergeProfiles(local: CandidateProfile, archive: CandidateProfile
     output._pending_memory ||= {}
     output._pending_memory[sessionId] = clone(pending)
   }
-  const pinnedLocalSessions = new Set([...Object.keys(local._pending_memory || {}), ...pendingReconcileSessions(local)])
+  const pendingClear = Array.isArray(local._pending_reconcile_clear)
+    ? local._pending_reconcile_clear.filter((value): value is string => typeof value === 'string' && Boolean(value.trim()))
+    : []
+  const pinnedLocalSessions = new Set([...Object.keys(local._pending_memory || {}), ...pendingReconcileSessions(local), ...pendingClear])
   if (pinnedLocalSessions.size) {
     const extractions = (output.session_extractions ||= {}) as Record<string, unknown>
     for (const sessionId of pinnedLocalSessions) {

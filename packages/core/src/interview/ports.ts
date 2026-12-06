@@ -77,7 +77,8 @@ export interface CandidateProfilePort {
   summary(userId: string, topic?: string, memoryQuery?: string, options?: { includePredictions?: boolean }): Promise<string>
   targetRole(userId: string): Promise<string>
   updateTargetRole(userId: string, role: string): Promise<void>
-  afterReview?(input: { userId: string; session: InterviewSession; context?: RequestContext }): Promise<AfterReviewResult | undefined>
+  afterReview?(input: { userId: string; session: InterviewSession; context?: RequestContext; deferCurrentClear?: boolean }): Promise<AfterReviewResult | undefined>
+  setSessionClearPending?(input: { userId: string; sessionId: string; pending: boolean; context?: RequestContext }): Promise<void>
   addPredictedWeakPoints?(input: { userId: string; topic: string; points: string[] }): Promise<void>
 }
 
