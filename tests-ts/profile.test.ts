@@ -1226,6 +1226,37 @@ describe('long-term profile loop', () => {
     } finally { db.close(); sessions.close(); vectors.close() }
   })
 
+  test('S-12: a matching insight can recall a narrative with zero or negative similarity in either row order', async () => {
+    const { service, sessions, vectors } = await fixture([])
+    try {
+      for (const sessionId of ['zero', 'negative', 'miss', 'invalid']) await sessions.create({ sessionId, userId: 'user-a', mode: 'topic_drill' })
+      const match = embedding('记忆检索')
+      const zero = embedding('事务')
+      const negative = Float32Array.from([-1, 0, 0, 0, 0, 0])
+      const row = (sessionId: string, chunkType: 'session_summary' | 'insight', content: string, vector: Float32Array) =>
+        ({ sessionId, chunkType, content, embedding: vector, createdAt: '' })
+      await vectors.appendProfileMemories({ userId: 'user-a', entries: [
+        row('zero', 'insight', '薄弱点：旧清单一', match),
+        row('zero', 'session_summary', '低相关摘要', negative),
+        row('zero', 'session_summary', '叙事一', zero),
+        row('negative', 'session_summary', '叙事二', negative),
+        row('negative', 'insight', '薄弱点：旧清单二', match),
+        row('miss', 'session_summary', '未命中摘要', zero),
+        row('miss', 'insight', '未命中洞察', negative),
+        row('invalid', 'session_summary', '无效向量摘要', new Float32Array(6)),
+        row('invalid', 'session_summary', '维度错误摘要', Float32Array.from([1, 0])),
+        row('invalid', 'insight', '可用洞察', match),
+      ] })
+      const hits = await service.semanticHistory('user-a', 'python', '记忆检索', 10)
+      expect(hits.map(hit => hit.content).sort()).toEqual(['叙事一', '叙事二', '可用洞察'].sort())
+      expect(hits.every(hit => hit.score > 0.99)).toBeTrue()
+      const prompt = await service.summary('user-a', 'python', '记忆检索')
+      expect(prompt).toContain('叙事一')
+      expect(prompt).toContain('叙事二')
+      expect(prompt).not.toContain('旧清单')
+    } finally { sessions.close(); vectors.close() }
+  })
+
   test('S-12b: apply the latest feedback before limiting patterns in training, preparation and fit evidence', async () => {
     const { service, repository, sessions, vectors } = await fixture([])
     try {

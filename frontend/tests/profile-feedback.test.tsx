@@ -4,6 +4,8 @@ import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import TaskStatusContext from "../src/contexts/TaskStatusContextBase";
+import AuthContext, { type AuthContextValue } from "../src/contexts/AuthContextBase";
+import Review from "../src/pages/Review";
 import TopicDetail from "../src/pages/TopicDetail";
 import CopilotDetail from "../src/pages/copilot/DetailView";
 import Profile from "../src/pages/Profile";
@@ -77,6 +79,41 @@ test("the profile keeps refuted feedback actionable across visits and reloads re
     expect(document.body.textContent).not.toContain(pattern.point);
     expect(document.body.textContent).toContain("今日到期复习");
     expect(document.body.textContent).toContain("数据库 · 事务边界");
+  });
+});
+
+test("JD restart keeps its request ID on network and busy errors and releases only a conflicting legacy request", async () => {
+  await withPage(async (visit) => {
+    const token = `h.${btoa(JSON.stringify({ sub: "user-a" }))}.s`;
+    const key = "jobprep-draft:user-a:restart:redis";
+    const oldId = crypto.randomUUID();
+    window.sessionStorage.setItem(key, oldId);
+    const labels = { company: "预览公司", position: "预览岗位" };
+    const calls: Array<{ request_id: string }> = [];
+    globalThis.fetch = (async (url, options) => {
+      if (String(url) === "/api/interview/review/redis") return Response.json({
+        mode: "jd_prep", meta: { ...labels, preview: labels, jd_text: "原始 JD" }, scores: [],
+      });
+      calls.push(JSON.parse(String(options?.body)));
+      if (calls.length === 1) throw new Error("offline");
+      const code = calls.length === 3 ? "job_prep_input_conflict" : undefined;
+      return Response.json({ detail: "conflict", code }, { status: 409 });
+    }) as typeof fetch;
+    await visit(<AuthContext.Provider value={{ token } as AuthContextValue}>
+      <Routes><Route path="/:sessionId" element={<Review />} /></Routes>
+    </AuthContext.Provider>);
+    const restart = () => act(async () => {
+      [...document.querySelectorAll("button")].find(node => node.textContent?.trim() === "再次练习")!.click();
+    });
+    await restart();
+    await restart();
+    expect(window.sessionStorage.getItem(key)).toBe(oldId);
+    await restart();
+    expect(calls).toHaveLength(3);
+    for (const call of calls) expect(call).toMatchObject({ request_id: oldId, company: null, position: null, preview_data: labels });
+    expect(window.sessionStorage.getItem(key)).toBeNull();
+    await restart();
+    expect(calls[3]!.request_id).not.toBe(oldId);
   });
 });
 

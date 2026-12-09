@@ -136,6 +136,15 @@ function objectOrEmpty(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
 }
 
+// Older sessions only stored display labels, which may have come from the model.
+function originalJobFields(meta: InterviewSession['meta']) {
+  const input = objectOrEmpty(meta.jd_input)
+  return {
+    company: typeof input.company === 'string' ? input.company.trim() : '',
+    position: typeof input.position === 'string' ? input.position.trim() : '',
+  }
+}
+
 function jobPreview(value: unknown, input: JobPrepInput, resumeUsed: boolean): JobPrepPreview {
   const source = record(value)
   const alignment = record(source.resume_alignment, 'resume_alignment')
@@ -209,7 +218,7 @@ export class InterviewService implements InterviewUseCases {
     const fingerprint = Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, '0')).join('')
     const owner = crypto.randomUUID()
     const operation = await this.deps.sessions.claimJobPrep({ userId: id, key, fingerprint, owner })
-    if (operation.state === 'conflict') throw new AppError('本次请求的岗位资料已改变，请重新分析。', 409)
+    if (operation.state === 'conflict') throw new AppError('本次请求的岗位资料已改变，请重新分析。', 409, 'job_prep_input_conflict')
     if (operation.state === 'busy') throw new AppError('正在生成，请稍后重试或在历史记录中查看。', 409)
     if (operation.state === 'done') {
       const session = await this.deps.sessions.get(operation.sessionId!, id)
@@ -235,9 +244,13 @@ export class InterviewService implements InterviewUseCases {
   }
 
   private jobMeta(input: JobPrepInput, preview: Record<string, unknown>) {
+    const company = input.company?.trim() || ''
+    const position = input.position?.trim() || ''
     return {
-      company: String(input.company || '').trim() || String(preview.company || '').trim(),
-      position: String(input.position || '').trim() || String(preview.position || '').trim() || 'JD 备面',
+      jd_input: { company, position },
+      preview_without_predictions: !input.preview_data,
+      company: company || String(preview.company || '').trim(),
+      position: position || String(preview.position || '').trim() || 'JD 备面',
       jd_text: input.jd_text.trim(), use_resume: input.use_resume ?? true, preview,
     }
   }
@@ -266,25 +279,31 @@ export class InterviewService implements InterviewUseCases {
     }
     if (saved?.questions.length) return fromSession(saved)
     // A saved plan is authoritative: client fields cannot rewrite it on start.
-    const effective = saved ? { ...saved.meta, jd_text: String(saved.meta.jd_text), preview_data: saved.meta.preview } as JobPrepInput : input
+    const effective: JobPrepInput = saved ? {
+      ...originalJobFields(saved.meta), jd_text: String(saved.meta.jd_text || ''),
+      use_resume: saved.meta.use_resume !== false, preview_data: objectOrEmpty(saved.meta.preview),
+    } : input
     const jd = effective.jd_text.trim()
     if (jd.length < 50) throw new AppError('JD 内容太短，无法生成训练。', 400)
     const key = saved ? `start:${saved.session_id}` : `start-request:${input.request_id}`
     const session = await this.jobOperation(context, key, saved ? { session_id: saved.session_id } : effective, async (generationContext) => {
       const preview = effective.preview_data || await this.generateJobPreview(generationContext, effective)
-      // An arbitrary client-supplied preview cannot establish the current role.
-      const role = predictionRole(effective.position) || (saved || !effective.preview_data ? predictionRole(preview.position) : '')
+      // Legacy and client-supplied previews may embed predictions anywhere in free text.
+      // Keep them for display, but only reuse a known prediction-free analysis for generation.
+      const usePreview = saved ? saved.meta.preview_without_predictions === true : !effective.preview_data
+      const analysis = usePreview ? preview : { company: effective.company, position: effective.position }
+      const role = predictionRole(effective.position) || (usePreview ? predictionRole(preview.position) : '')
       const resumeContext = (effective.use_resume ?? true) ? (await this.deps.resume.text(generationContext)).slice(0, 5000) : ''
       const generated = questions(parseJsonResponse(await this.deps.ai.complete(generationContext, [
         { role: 'system', content: '你是 JD 备面出题引擎。只返回 JSON 对象，题目放在 questions 数组中。' },
         { role: 'user', content: fill(JOB_QUESTION_PROMPT, {
-          preview: JSON.stringify(preview, null, 2).slice(0, 5000), jd_text: jd.slice(0, 5000),
+          preview: JSON.stringify(analysis, null, 2).slice(0, 5000), jd_text: jd.slice(0, 5000),
           resume_context: resumeContext || '未启用简历联动',
           user_profile: await this.deps.profile.summary(id, undefined, undefined, role ? { predictionRole: role } : { includePredictions: false }),
         }) },
       ], STRUCTURED_CHAT_OPTIONS)), 8)
       if (generated.length < 4) throw new AppError('JD 备面出题失败，生成的问题数量不足。请重试。', 500)
-      return { sessionId: saved?.session_id || this.deps.ids.next(), meta: this.jobMeta(effective, preview), questions: generated, existing: Boolean(saved) }
+      return { sessionId: saved?.session_id || this.deps.ids.next(), meta: saved?.meta ?? this.jobMeta(effective, preview), questions: generated, existing: Boolean(saved) }
     })
     return fromSession(session)
   }
@@ -298,10 +317,9 @@ export class InterviewService implements InterviewUseCases {
       const training = await this.deps.settings.loadTraining(id)
       const count = input.num_questions || training.num_questions
       const divergence = input.divergence || training.divergence
-      const [knowledge, highFrequency, recent] = await Promise.all([
+      const [knowledge, highFrequency] = await Promise.all([
         this.deps.knowledge.context(context, input.topic, [`${topics[input.topic]!.name} 核心知识点 面试常见问题`], { charBudget: 8000 }),
         this.deps.knowledgeStore.readHighFrequency(id, input.topic),
-        this.deps.sessions.recentQuestions(id, input.topic),
       ])
       // Build retrieval intent from information available before generating questions.
       const memoryQuery = [
@@ -309,15 +327,17 @@ export class InterviewService implements InterviewUseCases {
         knowledge.trim() ? `本轮知识点：${knowledge.slice(0, 1000)}` : '',
         highFrequency.trim() ? `高频考点：${highFrequency.slice(0, 400)}` : '',
       ].filter(Boolean).join('\n')
-      const profile = await this.deps.profile.summary(id, input.topic, memoryQuery, { context })
-      const messages = [
-        { role: 'system', content: '你是专项训练出题引擎。只返回 JSON 对象，题目放在 questions 数组中。' },
-        { role: 'user', content: fill(DRILL_QUESTION_PROMPT, { topic_name: topics[input.topic]!.name, num_questions: count, knowledge_context: knowledge, user_profile: profile, high_frequency: highFrequency.slice(0, 4000) || '暂无', recent_questions: recent.map((value) => `- ${value}`).join('\n') || '暂无', divergence }) },
-      ] as const
       let generated: InterviewQuestion[] = []
       for (let attempt = 0; attempt < 2 && generated.length !== count; attempt += 1) {
         await assertContextActive(context)
-        const text = await this.deps.ai.complete(context, messages, { ...STRUCTURED_CHAT_OPTIONS, maxTokens: topicQuestionMaxTokens(count) })
+        // Sessions may disappear during generation. Read recent questions after the async history lookup too.
+        const profile = await this.deps.profile.summary(id, input.topic, memoryQuery, { context })
+        const recent = await this.deps.sessions.recentQuestions(id, input.topic)
+        await assertContextActive(context)
+        const text = await this.deps.ai.complete(context, [
+          { role: 'system', content: '你是专项训练出题引擎。只返回 JSON 对象，题目放在 questions 数组中。' },
+          { role: 'user', content: fill(DRILL_QUESTION_PROMPT, { topic_name: topics[input.topic]!.name, num_questions: count, knowledge_context: knowledge, user_profile: profile, high_frequency: highFrequency.slice(0, 4000) || '暂无', recent_questions: recent.map((value) => `- ${value}`).join('\n') || '暂无', divergence }) },
+        ], { ...STRUCTURED_CHAT_OPTIONS, maxTokens: topicQuestionMaxTokens(count) })
         try { generated = questions(parseJsonResponse(text), count) } catch { generated = [] }
       }
       if (generated.length !== count) throw new ProviderResponseError('模型返回的专项训练题目不完整，已自动重试，请稍后再试或更换模型。')
@@ -475,8 +495,9 @@ export class InterviewService implements InterviewUseCases {
           parsed = object(parseJsonResponse(await this.deps.ai.complete(context, [{ role: 'system', content: '你是训练评估引擎。只返回 JSON。' }, { role: 'user', content: fill(DRILL_EVALUATION_PROMPT, { topic_name: topicName, qa_pairs: qaText(session.questions, answers), references }) }], STRUCTURED_CHAT_OPTIONS)))
         } else {
           const jd = typeof session.meta.jd_text === 'string' ? session.meta.jd_text.trim() : ''
+          const { company, position } = originalJobFields(session.meta)
           const requirements = jd
-            ? `公司：${session.meta.company || '未提供'}\n岗位：${session.meta.position || '未提供'}\n原始 JD：\n${jd.slice(0, 6000)}`
+            ? `公司：${company || '未提供'}\n岗位：${position || '未提供'}\n原始 JD：\n${jd.slice(0, 6000)}`
             : '未保存原始 JD，请按回答的准确性、完整性和表达清晰度等通用标准评分，不推测招聘要求。'
           parsed = object(parseJsonResponse(await this.deps.ai.complete(context, [
             { role: 'system', content: '你是 JD 备面评估引擎。只返回 JSON。' },
@@ -543,8 +564,14 @@ export class InterviewService implements InterviewUseCases {
   async delete(context: RequestContext, sessionId: string) {
     const id = userId(context)
     const deleted = await this.deps.sessions.delete(sessionId, id)
-    // An earlier attempt may have committed SQLite but failed to clear the JSON snapshot.
-    const cleared = await this.deps.profile.discardPendingMemory?.(id, sessionId)
+    // A committed deletion already blocks late projections. Retry leftover JSON cleanup
+    // even when the session is gone, and surface failures if cleanup is the only operation.
+    let cleared: boolean | undefined
+    try {
+      cleared = await this.deps.profile.discardPendingMemory?.(id, sessionId)
+    } catch (error) {
+      if (!deleted) throw error
+    }
     if (!deleted && !cleared) throw new AppError('Session not found.', 404)
     return { ok: true as const }
   }

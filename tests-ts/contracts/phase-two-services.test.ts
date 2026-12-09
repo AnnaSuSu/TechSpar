@@ -87,6 +87,17 @@ describe('real services through HTTP and SQLite', () => {
     expect(h.remaining).toEqual([])
   })
 
+  test('identifies a changed JD restart payload without duplicating the saved training', async () => {
+    const fixture = JobPrepStartResponseSchema.parse(await loadResponseFixture('interview-start-jd.json'))
+    const h = await setup([JSON.stringify({ questions: fixture.questions })])
+    const labels = { company: '预览公司', position: '预览岗位' }
+    const body = { jd_text: jdText, request_id: crypto.randomUUID(), preview_data: labels }
+    const saved = await json(await h.request('/api/job-prep/start', 'POST', { ...body, ...labels }))
+    const conflict = await json(await h.request('/api/job-prep/start', 'POST', { ...body, company: null, position: null }), 409)
+    expect(conflict.code).toBe('job_prep_input_conflict')
+    expect((await json(await h.request('/api/interview/history?mode=jd_prep'))).items).toMatchObject([{ session_id: saved.session_id }])
+  })
+
   test('rejects direct starts without an operation ID and previews without a saved session ID', async () => {
     const h = await setup()
     await json(await h.request('/api/job-prep/start', 'POST', { jd_text: jdText }), 422)

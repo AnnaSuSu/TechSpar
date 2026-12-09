@@ -2,7 +2,7 @@ import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { useEffect, useRef, useState } from "react";
 import { BookOpen, BriefcaseBusiness, RotateCcw, Sparkles } from "lucide-react";
 import { toast } from "sonner";
-import { startInterview, startJobPrep } from "@/api/sessions";
+import { JobPrepInputConflict, startInterview, startJobPrep } from "@/api/sessions";
 import ErrorState from "@/components/ErrorState";
 import PageContainer from "@/components/PageContainer";
 import PageHeader from "@/components/PageHeader";
@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import useAuth from "@/hooks/useAuth";
 import { errorMessage } from "@/lib/errorMessage";
 import { jobPrepDraftKey } from "@/lib/jobPrepAccount";
+import { jobPrepInputFields } from "@/lib/jobPrepDraft";
 import { clearJobPrepRestart, jobPrepRestartRequest } from "@/lib/jobPrepRestart";
 import DrillReview from "./review/DrillReview";
 import JobPrepReview from "./review/JobPrepReview";
@@ -55,8 +56,7 @@ function ReviewContent({ data, sessionId }: { data: ReviewPayload; sessionId: st
         next = await startJobPrep({
           request_id: requestId,
           jd_text: meta?.jd_text || meta?.jd_excerpt || "",
-          company: meta?.company,
-          position: meta?.position,
+          ...jobPrepInputFields(meta),
           use_resume: meta?.use_resume ?? true,
           preview_data: meta?.preview,
         });
@@ -68,7 +68,13 @@ function ReviewContent({ data, sessionId }: { data: ReviewPayload; sessionId: st
       const nextMeta = "meta" in next ? next.meta : undefined;
       if (active.current) navigate(`/interview/${next.session_id}`, { state: { ...next, mode, topic, meta: nextMeta || meta } });
     } catch (error) {
-      if (active.current) toast.error("启动失败: " + errorMessage(error));
+      // An unacknowledged pre-upgrade restart may have sent model-derived labels.
+      // Never auto-submit a second training or discard a still-running request.
+      if (error instanceof JobPrepInputConflict) {
+        clearJobPrepRestart(window.sessionStorage, restartKey);
+        restartOperation.current = null;
+        if (active.current) toast.error("上次练习的岗位资料与本次不同，请先在历史记录中查看是否已生成。");
+      } else if (active.current) toast.error("启动失败: " + errorMessage(error));
     } finally {
       restartBusy.current = false;
       if (active.current) setRestarting(false);

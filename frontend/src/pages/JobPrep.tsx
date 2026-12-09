@@ -21,7 +21,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
-import { sanitizeJobPrepDraft } from "@/lib/jobPrepDraft";
+import { jobPrepInputFields, sanitizeJobPrepDraft } from "@/lib/jobPrepDraft";
 import { jobPrepDraftKey } from "@/lib/jobPrepAccount";
 import useAuth from "@/hooks/useAuth";
 
@@ -141,9 +141,10 @@ function JobPrepWorkspace({ embedded, draftKey, savedSessionId }: JobPrepProps &
         if (session.mode !== "jd_prep") throw new Error("这不是岗位备面记录");
         setSavedStatus(session.status);
         const meta = session.meta;
-        const restoredPayload = { company: String(meta.company || "") || null, position: String(meta.position || "") || null, jd_text: String(meta.jd_text || ""), use_resume: Boolean(meta.use_resume) };
-        setCompany(initialDraft.company ?? restoredPayload.company ?? "");
-        setPosition(initialDraft.position ?? restoredPayload.position ?? "");
+        const restoredPayload = { ...jobPrepInputFields(meta), jd_text: String(meta.jd_text || ""), use_resume: Boolean(meta.use_resume) };
+        const edits = jobPrepInputFields(meta, initialDraft);
+        setCompany(edits.company ?? "");
+        setPosition(edits.position ?? "");
         setJdText(initialDraft.jdText ?? restoredPayload.jd_text);
         setUseResume(initialDraft.useResume ?? restoredPayload.use_resume);
         setPreview(meta.preview as JobPrepPreview);

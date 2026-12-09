@@ -1,3 +1,19 @@
+// Stored labels can be model-generated. Older clients also cached those labels
+// in the form automatically, so only restore distinct edits from that cache.
+export function jobPrepInputFields(
+  meta?: { jd_input?: unknown; company?: unknown; position?: unknown },
+  draft?: { company?: string; position?: string },
+) {
+  const raw = meta?.jd_input
+  const input = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {}
+  const field = (key: 'company' | 'position') => {
+    const edit = draft?.[key]
+    if (typeof edit === 'string' && (raw || edit !== meta?.[key])) return edit.trim() || null
+    return typeof input[key] === 'string' ? input[key].trim() || null : null
+  }
+  return { company: field('company'), position: field('position') }
+}
+
 export function sanitizeJobPrepDraft(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
   const draft = value as Record<string, unknown>

@@ -588,33 +588,35 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
     if (available === false) return []
     const [queryVector] = await this.deps.embeddings.embed(context, [query]).catch(() => [])
     await assertContextActive(context)
-    if (!queryVector) return []
+    if (!queryVector || !hasUsableNorm(queryVector)) return []
     // Resolve ownership after embedding so a concurrent delete cannot leave a stale snapshot.
     const rows = await this.deps.vectors.listProfileMemories({ userId, chunkTypes: ['session_summary', 'insight'] }).catch(() => [])
     await assertContextActive(context)
     const now = Date.now()
-    const sessions = new Map<string, ProfileMemorySearchResult>()
+    type SessionHit = { best: ProfileMemorySearchResult; summary?: ProfileMemorySearchResult }
+    const sessions = new Map<string, SessionHit>()
     for (const row of rows) {
       if (!row.sessionId || !row.content.trim()) continue
+      if (row.embedding.length !== queryVector.length || !hasUsableNorm(row.embedding)) continue
       const timestamp = Date.parse(row.createdAt)
       const age = Number.isFinite(timestamp) ? Math.max(0, (now - timestamp) / 86_400_000) : Infinity
       const decay = MEMORY_DECAY_WEIGHT * (0.5 ** (age / MEMORY_HALF_LIFE_DAYS)) + (1 - MEMORY_DECAY_WEIGHT)
       const score = cosineSimilarity(queryVector, row.embedding) * decay
-      if (!Number.isFinite(score) || score <= 0) continue
-      const existing = sessions.get(row.sessionId)
-      // Keep the best session score, but prefer its narrative over a historical weak-point list.
-      if (existing && (existing.chunkType === 'session_summary' && row.chunkType !== 'session_summary'
-        || existing.chunkType === row.chunkType && existing.score >= score)) {
-        existing.score = Math.max(existing.score, score)
-        continue
-      }
-      sessions.set(row.sessionId, {
+      if (!Number.isFinite(score)) continue
+      const candidate = {
         sessionId: row.sessionId, chunkType: row.chunkType, content: row.content, createdAt: row.createdAt,
-        ...(row.topic && { topic: row.topic }), score: Math.max(existing?.score || 0, score),
-      })
+        ...(row.topic && { topic: row.topic }), score,
+      }
+      const hit: SessionHit = sessions.get(row.sessionId) ?? { best: candidate }
+      if (score > hit.best.score) hit.best = candidate
+      if (row.chunkType === 'session_summary' && (!hit.summary || score > hit.summary.score)) hit.summary = candidate
+      sessions.set(row.sessionId, hit)
     }
+    // An insight may match even when its session's narrative is orthogonal to the query.
+    const matches = [...sessions.values()].filter(hit => hit.best.score > 0)
+      .map(({ best, summary }) => summary ? { ...summary, score: best.score } : best)
     const seen = new Set<string>()
-    return [...sessions.values()].sort((a, b) => b.score - a.score).slice(0, MEMORY_CANDIDATE_COUNT).filter(row => {
+    return matches.sort((a, b) => b.score - a.score).slice(0, MEMORY_CANDIDATE_COUNT).filter(row => {
       const content = row.content.trim()
       if (seen.has(content)) return false
       seen.add(content)

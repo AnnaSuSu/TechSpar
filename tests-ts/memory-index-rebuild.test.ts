@@ -155,7 +155,7 @@ test('session deletion rolls back on cleanup failure, then removes only the owne
     .toEqual([{ content: 'doc' }, { content: 'topic' }])
 })
 
-test('recall validates source ownership after rebuild and prefers the UTC session date over the projection date', async () => {
+test('recall validates source ownership after rebuild and uses only the UTC session date', async () => {
   const f = await fixture(); await f.seed()
   f.sqlite.exec(`UPDATE sessions SET created_at = '2026-03-04 15:00:00';
     UPDATE memory_vectors SET created_at = '2026-10-10T08:00:00+08:00';
@@ -166,12 +166,22 @@ test('recall validates source ownership after rebuild and prefers the UTC sessio
   expect(f.rows()).toHaveLength(3)
   expect(await dates('python')).toEqual(['2026-03-04T15:00:00.000Z', '2026-03-04T15:00:00.000Z'])
   expect(await dates('other')).toEqual([])
-  f.sqlite.exec("UPDATE sessions SET created_at = '2026-02-30'")
-  expect(await dates()).toEqual(['2026-10-10T00:00:00.000Z', '2026-10-10T00:00:00.000Z'])
-  f.sqlite.exec("UPDATE sessions SET created_at = NULL; UPDATE memory_vectors SET created_at = CASE WHEN chunk_type = 'insight' THEN '1970-01-01T00:00:00.000Z' ELSE NULL END")
-  expect(await dates()).toEqual(['', ''])
-  f.sqlite.exec("UPDATE sessions SET created_at = ''; UPDATE memory_vectors SET created_at = 'invalid'")
-  expect(await dates()).toEqual(['', ''])
+  for (const date of ['2026-02-30', '1970-01-01T00:00:00Z', '', null]) {
+    f.sqlite.query('UPDATE sessions SET created_at = ?').run(date)
+    expect(await dates()).toEqual(['', ''])
+  }
+})
+
+test('S-12: a newly projected legacy session with no date gets neither a date label nor a recency boost', async () => {
+  const f = await fixture()
+  await f.sessions.create({ userId: 'user-a', sessionId: 'legacy', mode: 'topic_drill', topic: 'python' })
+  f.sqlite.exec("UPDATE sessions SET created_at = NULL, updated_at = '2020-01-01'")
+  await f.profile.afterReview({ userId: 'user-a', session: session('legacy') })
+  expect(Date.parse(f.rows()[0]!.created_at)).toBeGreaterThan(0)
+  const [hit] = await f.profile.semanticHistory('user-a', 'python')
+  expect(hit).toMatchObject({ sessionId: 'legacy', createdAt: '' })
+  expect(hit!.score).toBeCloseTo(0.7)
+  expect(await f.profile.summary('user-a', 'python')).toContain('[python] GIL needs practice')
 })
 
 test('manual rebuild without a model change retains memory row identity and handles legacy rows without session IDs', async () => {

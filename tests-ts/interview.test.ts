@@ -339,6 +339,44 @@ describe('interview application service', () => {
     sessions.close(); states.close()
   })
 
+  test('refreshes both semantic history and recent questions after a source is deleted between drill attempts', async () => {
+    const path = await databasePath()
+    const sessions = new BunInterviewSessionRepository(path); sessions.initialize()
+    const states = new BunResumeInterviewStateRepository(path); states.initialize()
+    const vectors = new BunKnowledgeVectorRepository(path); vectors.initialize()
+    const questions = [{ id: 1, question: '解释事件循环' }, { id: 2, question: '解释微任务' }]
+    const ai = new FakeAi([JSON.stringify(questions.slice(0, 1)), JSON.stringify(questions)])
+    const deps = interviewDependencies({
+      sessions, states, ai,
+      knowledgeStore: emptyKnowledgeStore({ typescript: { name: 'TypeScript', icon: '', dir: 'typescript' } }),
+    })
+    const repository = new FileCandidateProfileRepository(join(path, '..'))
+    const embeddings = { async embed() { return [Float32Array.of(1, 0)] }, async signature() { return 'test' }, reset() {} }
+    deps.profile = new ProfileService({ ...deps, repository, vectors, embeddings })
+    const service = new InterviewService(deps)
+    const complete = ai.complete.bind(ai)
+    ai.complete = async (...args) => {
+      const reply = await complete(...args)
+      if (ai.calls.length === 1) await service.delete(context, 'remove')
+      return reply
+    }
+    try {
+      for (const sessionId of ['remove', 'keep']) {
+        await sessions.create({ sessionId, userId: 'user-a', mode: 'topic_drill', topic: 'typescript', questions: [{ id: 1, question: `历史题目-${sessionId}` }] })
+        await vectors.replaceSessionMemories({ userId: 'user-a', sessionId, entries: [{
+          sessionId, topic: 'typescript', chunkType: 'session_summary', content: `复盘摘要-${sessionId}`, embedding: Float32Array.of(1, 0), createdAt: new Date().toISOString(),
+        }] })
+      }
+      await service.start(context, { mode: 'topic_drill', topic: 'typescript', num_questions: 2 })
+      expect(ai.calls).toHaveLength(2)
+      for (const marker of ['复盘摘要', '历史题目']) {
+        expect(ai.calls[0]![1]!.content).toContain(`${marker}-remove`)
+        expect(ai.calls[1]![1]!.content).not.toContain(`${marker}-remove`)
+        expect(ai.calls[1]![1]!.content).toContain(`${marker}-keep`)
+      }
+    } finally { vectors.close(); sessions.close(); states.close() }
+  })
+
   test('returns a readable 502 after repeated truncated topic drill JSON', async () => {
     const path = await databasePath()
     const sessions = new BunInterviewSessionRepository(path); sessions.initialize()
@@ -477,6 +515,66 @@ describe('job preparation saved lifecycle', () => {
     } finally { vectors.close(); h.sessions.close(); h.states.close() }
   })
 
+  test('never promotes preview labels to JD scoring inputs on direct or saved starts', async () => {
+    const evaluation = JSON.stringify({ scores: [{ question_id: 1, score: 7 }], overall: { avg_score: 7, summary: '完成' } })
+    const h = await setup([questions, evaluation, questions, evaluation, preview, questions, evaluation, questions, evaluation])
+    const tasks: TaskRecord[] = []
+    h.deps.tasks = taskDispatcher(tasks)
+    const omitted = { jd_text: input.jd_text, use_resume: false }
+    const review = async (sessionId: string) => {
+      await h.service.end(context, sessionId, [{ question_id: 1, answer: '使用幂等键' }])
+      await h.service.runReviewTask(tasks.at(-1)!)
+      return h.ai.calls.at(-1)![1]!.content
+    }
+    try {
+      const prompts: string[] = []
+      for (const suffix of ['A', 'B']) {
+        const supplied = { company: `预览公司${suffix}`, position: `预览岗位${suffix}`, risk_gaps: ['其他岗位旧预测'], preview_without_predictions: true }
+        const started = await h.service.startJob(context, { ...omitted, request_id: crypto.randomUUID(), preview_data: supplied })
+        expect(started.preview).toEqual(supplied)
+        expect(started.company).toBe(supplied.company)
+        expect(h.ai.calls.at(-1)![1]!.content).not.toContain('其他岗位旧预测')
+        prompts.push(await review(started.session_id))
+      }
+      const plan = await h.service.previewJob(context, omitted)
+      const saved = await h.service.startJob(context, { ...input, session_id: plan.session_id, position: '替换岗位' })
+      expect(h.ai.calls.at(-1)![1]!.content).toContain('"fit_assessment": "未启用简历"')
+      prompts.push(await review(saved.session_id))
+      expect(new Set(prompts).size).toBe(1)
+      expect(prompts[0]).toContain('公司：未提供\n岗位：未提供')
+      expect(prompts[0]).toContain(input.jd_text)
+      const explicit = await h.service.startJob(context, { ...input, preview_data: { company: '其他公司', position: '其他岗位' } })
+      expect(await review(explicit.session_id)).toContain(`公司：${input.company}\n岗位：${input.position}`)
+    } finally { h.sessions.close(); h.states.close() }
+  })
+
+  test('keeps legacy JD drafts viewable without forwarding their predictions to questions or scoring', async () => {
+    const evaluation = JSON.stringify({ scores: [{ question_id: 1, score: 7 }], overall: { avg_score: 7, summary: '完成' } })
+    const h = await setup([questions, evaluation])
+    const tasks: TaskRecord[] = []
+    h.deps.tasks = taskDispatcher(tasks)
+    const legacy = JSON.parse(preview)
+    legacy.resume_alignment.risk_gaps = ['前端组件旧预测']
+    legacy.question_blueprint = [{ focus_area: '前端框架旧预测' }]
+    const sessionId = 'legacy-draft'
+    try {
+      await h.sessions.create({ sessionId, userId: 'user-a', mode: 'jd_prep', meta: {
+        company: legacy.company, position: legacy.position, jd_text: input.jd_text, use_resume: false, preview: legacy,
+      } })
+      await h.sessions.updateStatus(sessionId, 'user-a', 'prepared')
+      const started = await h.service.startJob(context, { ...input, session_id: sessionId, position: '前端工程师' })
+      expect(started.preview).toEqual(legacy)
+      const prompt = h.ai.calls[0]![1]!.content
+      expect(prompt).toContain(input.jd_text)
+      expect(prompt).toContain('后端经验较强')
+      expect(prompt).not.toMatch(/前端组件旧预测|前端框架旧预测|前端工程师/)
+      await h.service.end(context, sessionId, [{ question_id: 1, answer: '使用幂等键' }])
+      await h.service.runReviewTask(tasks[0]!)
+      expect(h.ai.calls[1]![1]!.content).toContain('公司：未提供\n岗位：未提供')
+      expect(h.ai.calls[1]![1]!.content).not.toContain('旧预测')
+    } finally { h.sessions.close(); h.states.close() }
+  })
+
   test('scores JD answers independently of the profile and personalized preview, including legacy sessions', async () => {
     const evaluation = JSON.stringify({ scores: [{ question_id: 1, score: 7 }], overall: { avg_score: 7, summary: '完成' } })
     const h = await setup([evaluation, evaluation, evaluation, evaluation])
@@ -488,7 +586,7 @@ describe('job preparation saved lifecycle', () => {
         const sessionId = `review-${index}`
         h.deps.profile = { ...profile, async summary() { return `画像印记${index}` } }
         const meta = {
-          company: input.company, position: input.position, jd_text: jd,
+          jd_input: { company: input.company, position: input.position }, jd_text: jd,
           preview: { company: `预览公司${index}`, position: `预览岗位${index}`, role_summary: `个性化建议${index}`, jd_excerpt: '旧预览里的要求' },
         }
         await h.sessions.create({ sessionId, userId: 'user-a', mode: 'jd_prep', questions: [question], meta })

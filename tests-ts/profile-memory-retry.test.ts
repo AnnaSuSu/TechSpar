@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { Database } from 'bun:sqlite'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { PersistentTaskQueue, ProfileService, InterviewService, RecordingService, defaultProfile, mergeProfiles, sm2Update, type CandidateProfileRepository, type InterviewSession, type InterviewDependencies, type ProfileDependencies, type ProfileMemoryEntry, type TaskRecord, type RequestContext, type CandidateProfilePort, type TopicMap } from '@techspar/core'
@@ -53,6 +53,15 @@ async function fixture(seedSession = true) {
     resume: {} as ProfileDependencies['resume'], knowledgeStore: {} as ProfileDependencies['knowledgeStore'],
   }
   return { root, path, repository, vectors, sessions, deps, service: new ProfileService(deps), calls: () => llmCalls, fail: (value: typeof failure) => { failure = value } }
+}
+
+function deletionService(f: Awaited<ReturnType<typeof fixture>>) {
+  return new InterviewService({
+    sessions: f.sessions, profile: f.service, ai: f.deps.ai, tasks: f.deps.tasks, resume: f.deps.resume,
+    knowledgeStore: f.deps.knowledgeStore, ids: { next: () => 'unused' },
+    states: unavailable as InterviewDependencies['states'], knowledge: unavailable as InterviewDependencies['knowledge'],
+    settings: unavailable as InterviewDependencies['settings'],
+  })
 }
 
 describe('retryable profile memory projection', () => {
@@ -161,6 +170,37 @@ describe('retryable profile memory projection', () => {
     expect(f.calls()).toBe(2)
   })
 
+  test('S-11d: DELETE reports the committed session deletion even when profile.json is corrupt', async () => {
+    const f = await fixture()
+    await f.sessions.create({ userId: 'user-a', sessionId: 'keep', mode: 'topic_drill' })
+    await f.repository.save('user-a', defaultProfile())
+    const path = join(f.root, 'users', 'user-a', 'profile', 'profile.json')
+    await writeFile(path, '{broken')
+    const app = boundaryApp({ interview: deletionService(f), profile: f.service })
+    const remove = () => app.request('/api/interview/session/session-1', { method: 'DELETE', headers: jsonHeaders })
+    const response = await remove()
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ ok: true })
+    expect(await f.sessions.get('session-1', 'user-a')).toBeUndefined()
+    expect(await f.sessions.get('keep', 'user-a')).toBeDefined()
+    expect(await readFile(path, 'utf8')).toBe('{broken')
+    await f.repository.save('user-a', defaultProfile())
+    expect((await remove()).status).toBe(404)
+  })
+
+  test('S-11d: a failed SQLite deletion leaves the pending projection intact', async () => {
+    const f = await fixture()
+    f.fail('storage')
+    await expect(f.service.afterReview({ userId: 'user-a', session: session() })).rejects.toThrow('storage outage')
+    const db = new Database(f.path)
+    try { db.exec("CREATE TRIGGER fail_delete BEFORE DELETE ON sessions BEGIN SELECT RAISE(ABORT, 'delete failed'); END") }
+    finally { db.close() }
+    const request = { requestId: 'delete', userId: 'user-a', signal: new AbortController().signal }
+    await expect(deletionService(f).delete(request, 'session-1')).rejects.toThrow('delete failed')
+    expect(await f.sessions.get('session-1', 'user-a')).toBeDefined()
+    expect((await f.repository.load('user-a'))._pending_memory?.['session-1']).toBeDefined()
+  })
+
   test('S-11d: deleting a session discards only its pending projection and a late retry never embeds it', async () => {
     const f = await fixture()
     await f.sessions.create({ userId: 'user-a', sessionId: 'keep', mode: 'topic_drill' })
@@ -170,17 +210,14 @@ describe('retryable profile memory projection', () => {
     }
     const before = await f.repository.load('user-a')
     expect(before._pending_memory?.['session-1']).toBeDefined()
-    const interview = new InterviewService({
-      sessions: f.sessions, profile: f.service, ai: f.deps.ai, tasks: f.deps.tasks, resume: f.deps.resume,
-      knowledgeStore: f.deps.knowledgeStore, ids: { next: () => 'unused' },
-      states: unavailable as InterviewDependencies['states'], knowledge: unavailable as InterviewDependencies['knowledge'],
-      settings: unavailable as InterviewDependencies['settings'],
-    })
+    const interview = deletionService(f)
     const request = { requestId: 'delete', userId: 'user-a', signal: new AbortController().signal }
     const update = f.repository.update.bind(f.repository)
     f.repository.update = async () => { throw new Error('temporary file failure') }
-    await expect(interview.delete(request, 'session-1')).rejects.toThrow('temporary file failure')
+    expect(await interview.delete(request, 'session-1')).toEqual({ ok: true })
     expect(await f.sessions.get('session-1', 'user-a')).toBeUndefined()
+    expect((await f.repository.load('user-a'))._pending_memory).toEqual(before._pending_memory)
+    await expect(interview.delete(request, 'session-1')).rejects.toThrow('temporary file failure')
     f.repository.update = update
     expect(await interview.delete(request, 'session-1')).toEqual({ ok: true })
     await expect(interview.delete(request, 'session-1')).rejects.toThrow('Session not found')
