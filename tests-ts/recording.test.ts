@@ -21,8 +21,15 @@ afterEach(async () => { while (directories.length) await rm(directories.pop()!, 
 
 const context: RequestContext = { requestId: 'recording-test', userId: 'user-a', signal: new AbortController().signal }
 
-const evaluationSummary: CandidateProfilePort['summary'] = async (_userId, _topic, _query, options) =>
-  options?.includePredictions === false ? '已观察知识点' : '未经验证的预测'
+const evaluationSummary: CandidateProfilePort['summary'] = async (_userId, topic, _query, options) =>
+  topic ? '历史情景和到期复习' : options?.includePredictions === false ? '已观察知识点' : '未经验证的预测'
+
+function expectCurrentRecordingOnly(prompt: string) {
+  expect(prompt).toContain('已观察知识点')
+  expect(prompt).toContain('画像仅用于 overall.longitudinal')
+  expect(prompt).toContain('评分只依据本次录音')
+  expect(prompt).not.toMatch(/历史情景和到期复习|未经验证的预测/)
+}
 
 class Replies implements TextGenerationUseCases {
   calls: ChatMessage[][] = []
@@ -136,7 +143,7 @@ describe('recording review', () => {
     expect(queued).toHaveLength(1)
     expect(await sessions.get('recording-1', 'user-a')).toMatchObject({ mode: 'recording', status: 'reviewing', meta: { recording_mode: 'dual', company: '示例公司' } })
     await service.runAnalysisTask(task('recording-1'))
-    expect(ai.calls[1]![1]!.content).toContain('已观察知识点')
+    expectCurrentRecordingOnly(ai.calls[1]![1]!.content)
     const reviewed = await sessions.get('recording-1', 'user-a')
     expect(reviewed?.questions[0]?.topic).toBe('js')
     expect(reviewed).toMatchObject({ status: 'reviewed', scores: [{ question_id: 1, score: 8, difficulty: 3 }] })
@@ -155,7 +162,7 @@ describe('recording review', () => {
     const service = new RecordingService({ sessions, tasks, ids: { next: () => 'recording-2' }, ai, profile, transcription: { async transcribe() { return '' } } })
     await service.analyze(context, { transcript: '我介绍一下 RAG。', recording_mode: 'solo' })
     await service.runAnalysisTask(task('recording-2'))
-    expect(ai.calls[0]![1]!.content).toContain('已观察知识点')
+    expectCurrentRecordingOnly(ai.calls[0]![1]!.content)
     expect(await sessions.get('recording-2', 'user-a')).toMatchObject({ status: 'reviewed', questions: [], overall: { avg_score: 6, topics_covered: [{ topic: 'RAG' }] } })
     sessions.close()
   })
@@ -165,7 +172,7 @@ test('Copilot conversations use durable dual review tasks and retain their sourc
   const sessions = new BunInterviewSessionRepository(await databasePath()); sessions.initialize()
   const queued: TaskRecord[] = []; const written: string[] = []
   const tasks: PersistentTaskDispatcher = { async enqueue(input) { const value = { ...task(input.taskId), type: input.type }; queued.push(value); return value }, async get() { return undefined } }
-  const profile: CandidateProfilePort = { async summary() { return '' }, async targetRole() { return '' }, async updateTargetRole() {}, async afterReview({ session }) { written.push(session.mode); return { extraction: {}, needsRetry: false } } }
+  const profile: CandidateProfilePort = { summary: evaluationSummary, async targetRole() { return '' }, async updateTargetRole() {}, async afterReview({ session }) { written.push(session.mode); return { extraction: {}, needsRetry: false } } }
   const ai = new Replies([
     JSON.stringify({ qa_pairs: [{ id: 1, question: '解释事件循环', answer: '调用栈和任务队列' }] }),
     JSON.stringify({ scores: [{ question_id: 1, score: 8 }], overall: { avg_score: 8, summary: '回答清晰' } }),
@@ -176,6 +183,7 @@ test('Copilot conversations use durable dual review tasks and retain their sourc
     expect(await service.analyzeConversation(context, { sessionId: 'copilot-review', transcript, company: '示例', position: '工程师', meta: { copilot_session_id: 'live', prep_id: 'prep' } })).toEqual({ session_id: 'copilot-review', status: 'pending' })
     expect(queued).toMatchObject([{ type: 'copilot_review', user_id: 'user-a', task_id: 'copilot-review' }])
     await service.runAnalysisTask(queued[0]!)
+    expectCurrentRecordingOnly(ai.calls[1]![1]!.content)
     const result = await sessions.get('copilot-review', 'user-a')
     expect(result).toMatchObject({ mode: 'copilot', status: 'reviewed', meta: { source_transcript: transcript, recording_mode: 'dual', copilot_session_id: 'live', prep_id: 'prep', company: '示例', position: '工程师' }, scores: [{ score: 8 }] })
     expect(result?.topic).toBeFalsy()

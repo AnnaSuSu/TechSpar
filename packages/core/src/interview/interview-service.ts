@@ -4,6 +4,7 @@ import { AppError, AuthenticationError, ProviderResponseError } from '../kernel/
 import { parseJsonResponse } from '../kernel/json.ts'
 import { finiteNumber, identifier, objectArray, record, requiredText, stringArray, textValue, StructuredOutputError, uniqueIds } from '../kernel/structured-output.ts'
 import { STRUCTURED_CHAT_OPTIONS } from '../provider/ports.ts'
+import { predictionRole } from '../profile/predicted-weak-points.ts'
 import type { InterviewUseCases, InterviewDependencies } from './ports.ts'
 import type { InterviewDraftResult, InterviewResumeResult, InterviewReviewSubmissionResult, InterviewStartResult, JobPrepPreview, JobPrepStartResult, TaskStatusResult } from './results.ts'
 import type {
@@ -191,7 +192,11 @@ export class InterviewService implements InterviewUseCases {
     const resumeContext = useResume ? (await this.deps.resume.text(context)).slice(0, 5000) : ''
     const parsed = object(parseJsonResponse(await this.deps.ai.complete(context, [
       { role: 'system', content: '你是 JD 备面分析引擎。只返回 JSON。' },
-      { role: 'user', content: fill(JOB_PREVIEW_PROMPT, { company: input.company || '未提供', position: input.position || '未提供', jd_text: jd.slice(0, 6000), resume_context: resumeContext || '未启用简历联动', user_profile: await this.deps.profile.summary(id) }) },
+      { role: 'user', content: fill(JOB_PREVIEW_PROMPT, {
+        company: input.company || '未提供', position: input.position || '未提供', jd_text: jd.slice(0, 6000),
+        resume_context: resumeContext || '未启用简历联动',
+        user_profile: await this.deps.profile.summary(id, undefined, undefined, { includePredictions: false }),
+      }) },
     ], STRUCTURED_CHAT_OPTIONS)))
     return jobPreview(parsed, input, Boolean(useResume && resumeContext))
   }
@@ -230,7 +235,11 @@ export class InterviewService implements InterviewUseCases {
   }
 
   private jobMeta(input: JobPrepInput, preview: Record<string, unknown>) {
-    return { company: String(preview.company || input.company || '').trim(), position: String(preview.position || input.position || '').trim() || 'JD 备面', jd_text: input.jd_text.trim(), use_resume: input.use_resume ?? true, preview }
+    return {
+      company: String(input.company || '').trim() || String(preview.company || '').trim(),
+      position: String(input.position || '').trim() || String(preview.position || '').trim() || 'JD 备面',
+      jd_text: input.jd_text.trim(), use_resume: input.use_resume ?? true, preview,
+    }
   }
 
   async previewJob(context: RequestContext, input: JobPrepInput): Promise<{ session_id: string; preview: JobPrepPreview }> {
@@ -263,10 +272,16 @@ export class InterviewService implements InterviewUseCases {
     const key = saved ? `start:${saved.session_id}` : `start-request:${input.request_id}`
     const session = await this.jobOperation(context, key, saved ? { session_id: saved.session_id } : effective, async (generationContext) => {
       const preview = effective.preview_data || await this.generateJobPreview(generationContext, effective)
+      // An arbitrary client-supplied preview cannot establish the current role.
+      const role = predictionRole(effective.position) || (saved || !effective.preview_data ? predictionRole(preview.position) : '')
       const resumeContext = (effective.use_resume ?? true) ? (await this.deps.resume.text(generationContext)).slice(0, 5000) : ''
       const generated = questions(parseJsonResponse(await this.deps.ai.complete(generationContext, [
         { role: 'system', content: '你是 JD 备面出题引擎。只返回 JSON 对象，题目放在 questions 数组中。' },
-        { role: 'user', content: fill(JOB_QUESTION_PROMPT, { preview: JSON.stringify(preview, null, 2).slice(0, 5000), jd_text: jd.slice(0, 5000), resume_context: resumeContext || '未启用简历联动', user_profile: await this.deps.profile.summary(id) }) },
+        { role: 'user', content: fill(JOB_QUESTION_PROMPT, {
+          preview: JSON.stringify(preview, null, 2).slice(0, 5000), jd_text: jd.slice(0, 5000),
+          resume_context: resumeContext || '未启用简历联动',
+          user_profile: await this.deps.profile.summary(id, undefined, undefined, role ? { predictionRole: role } : { includePredictions: false }),
+        }) },
       ], STRUCTURED_CHAT_OPTIONS)), 8)
       if (generated.length < 4) throw new AppError('JD 备面出题失败，生成的问题数量不足。请重试。', 500)
       return { sessionId: saved?.session_id || this.deps.ids.next(), meta: this.jobMeta(effective, preview), questions: generated, existing: Boolean(saved) }
@@ -294,13 +309,14 @@ export class InterviewService implements InterviewUseCases {
         knowledge.trim() ? `本轮知识点：${knowledge.slice(0, 1000)}` : '',
         highFrequency.trim() ? `高频考点：${highFrequency.slice(0, 400)}` : '',
       ].filter(Boolean).join('\n')
-      const profile = await this.deps.profile.summary(id, input.topic, memoryQuery)
+      const profile = await this.deps.profile.summary(id, input.topic, memoryQuery, { context })
       const messages = [
         { role: 'system', content: '你是专项训练出题引擎。只返回 JSON 对象，题目放在 questions 数组中。' },
         { role: 'user', content: fill(DRILL_QUESTION_PROMPT, { topic_name: topics[input.topic]!.name, num_questions: count, knowledge_context: knowledge, user_profile: profile, high_frequency: highFrequency.slice(0, 4000) || '暂无', recent_questions: recent.map((value) => `- ${value}`).join('\n') || '暂无', divergence }) },
       ] as const
       let generated: InterviewQuestion[] = []
       for (let attempt = 0; attempt < 2 && generated.length !== count; attempt += 1) {
+        await assertContextActive(context)
         const text = await this.deps.ai.complete(context, messages, { ...STRUCTURED_CHAT_OPTIONS, maxTokens: topicQuestionMaxTokens(count) })
         try { generated = questions(parseJsonResponse(text), count) } catch { generated = [] }
       }
@@ -458,7 +474,14 @@ export class InterviewService implements InterviewUseCases {
           const references = await this.deps.knowledge.context(context, session.topic || '', session.questions.map((question) => question.question), { topK: 2, charBudget: 8000 })
           parsed = object(parseJsonResponse(await this.deps.ai.complete(context, [{ role: 'system', content: '你是训练评估引擎。只返回 JSON。' }, { role: 'user', content: fill(DRILL_EVALUATION_PROMPT, { topic_name: topicName, qa_pairs: qaText(session.questions, answers), references }) }], STRUCTURED_CHAT_OPTIONS)))
         } else {
-          parsed = object(parseJsonResponse(await this.deps.ai.complete(context, [{ role: 'system', content: '你是 JD 备面评估引擎。只返回 JSON。' }, { role: 'user', content: fill(JOB_EVALUATION_PROMPT, { preview: JSON.stringify(session.meta.preview || {}, null, 2).slice(0, 5000), qa_pairs: qaText(session.questions, answers) }) }], STRUCTURED_CHAT_OPTIONS)))
+          const jd = typeof session.meta.jd_text === 'string' ? session.meta.jd_text.trim() : ''
+          const requirements = jd
+            ? `公司：${session.meta.company || '未提供'}\n岗位：${session.meta.position || '未提供'}\n原始 JD：\n${jd.slice(0, 6000)}`
+            : '未保存原始 JD，请按回答的准确性、完整性和表达清晰度等通用标准评分，不推测招聘要求。'
+          parsed = object(parseJsonResponse(await this.deps.ai.complete(context, [
+            { role: 'system', content: '你是 JD 备面评估引擎。只返回 JSON。' },
+            { role: 'user', content: fill(JOB_EVALUATION_PROMPT, { requirements, qa_pairs: qaText(session.questions, answers) }) },
+          ], STRUCTURED_CHAT_OPTIONS)))
         }
         const { scores, overall } = reviewResult(parsed, session)
         const difficulty = new Map(session.questions.map((question) => [String(question.id), question.difficulty || 3]))
@@ -518,7 +541,11 @@ export class InterviewService implements InterviewUseCases {
   }
 
   async delete(context: RequestContext, sessionId: string) {
-    if (!(await this.deps.sessions.delete(sessionId, userId(context)))) throw new AppError('Session not found.', 404)
+    const id = userId(context)
+    const deleted = await this.deps.sessions.delete(sessionId, id)
+    // An earlier attempt may have committed SQLite but failed to clear the JSON snapshot.
+    const cleared = await this.deps.profile.discardPendingMemory?.(id, sessionId)
+    if (!deleted && !cleared) throw new AppError('Session not found.', 404)
     return { ok: true as const }
   }
 

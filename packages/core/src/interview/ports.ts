@@ -73,13 +73,22 @@ export type AfterReviewResult = {
   needsRetry: boolean
 }
 
+export type ProfileSummaryOptions = {
+  includePredictions?: boolean
+  predictionRole?: string
+  /** Only candidate evidence for fit analysis. No predictions, counts or empty-state text. */
+  evidenceOnly?: boolean
+  context?: RequestContext
+}
+
 export interface CandidateProfilePort {
-  summary(userId: string, topic?: string, memoryQuery?: string, options?: { includePredictions?: boolean }): Promise<string>
+  summary(userId: string, topic?: string, memoryQuery?: string, options?: ProfileSummaryOptions): Promise<string>
+  discardPendingMemory?(userId: string, sessionId: string): Promise<boolean>
   targetRole(userId: string): Promise<string>
   updateTargetRole(userId: string, role: string): Promise<void>
   afterReview?(input: { userId: string; session: InterviewSession; context?: RequestContext; deferCurrentClear?: boolean }): Promise<AfterReviewResult | undefined>
   setSessionClearPending?(input: { userId: string; sessionId: string; pending: boolean; context?: RequestContext }): Promise<void>
-  addPredictedWeakPoints?(input: { userId: string; topic: string; points: string[] }): Promise<void>
+  addPredictedWeakPoints?(input: { userId: string; topic: string; points: string[]; context?: RequestContext }): Promise<void>
 }
 
 export interface InterviewUseCases {

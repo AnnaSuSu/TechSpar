@@ -50,6 +50,21 @@ class RecordingQuota implements QuotaUseCases {
 }
 
 describe('流式调用的用量计量', () => {
+  test('S-12d: records cached tokens once per call and forwards streaming usage to the caller', async () => {
+    const quota = new RecordingQuota()
+    const driver = new StreamingDriver()
+    driver.complete = async () => ({ text: '完成', promptTokens: 42, completionTokens: 3, cachedTokens: 28 })
+    const ai = new AiService(settings, platform, quota, { create: () => driver })
+    const context = { requestId: 'usage', userId: 'u1', signal: new AbortController().signal }
+    const seen: unknown[] = []
+    expect(await ai.complete(context, [])).toBe('完成')
+    for await (const _ of ai.stream(context, [], { onUsage: value => seen.push(value) })) { /* drain stream */ }
+    expect(seen).toEqual([{ promptTokens: 1200, completionTokens: 340, cachedTokens: 900 }])
+    expect(quota.recorded).toHaveLength(2)
+    expect(quota.recorded[0]).toMatchObject({ promptTokens: 42, completionTokens: 3, cachedTokens: 28 })
+    expect(quota.recorded[1]).toMatchObject({ promptTokens: 1200, completionTokens: 340, cachedTokens: 900 })
+  })
+
   test('Copilot override applies to complete and stream without changing the general model or billing', async () => {
     const configs: ResolvedLlmConfig[] = []
     const quota = new RecordingQuota()

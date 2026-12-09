@@ -1,4 +1,4 @@
-import type { RequestContext } from '../kernel/context.ts'
+import { assertContextActive, type RequestContext } from '../kernel/context.ts'
 import { copilotProfileSnapshot, prepSnapshotForRead } from './profile-snapshot.ts'
 import { AppError, AuthenticationError } from '../kernel/errors.ts'
 import { parseJsonResponse } from '../kernel/json.ts'
@@ -50,7 +50,7 @@ function validateJdAnalysis(value: unknown): Record<string, unknown> {
   source.key_phrases = stringArray(source.key_phrases, 'key_phrases')
   return source
 }
-function validateFitReport(value: unknown): Record<string, unknown> {
+function validateFitReport(value: unknown, hasCandidateEvidence: boolean): Record<string, unknown> {
   const source = record(value)
   finiteNumber(source.overall_fit, 'overall_fit', 0, 1)
   text(source.coach_brief, 'coach_brief')
@@ -64,7 +64,8 @@ function validateFitReport(value: unknown): Record<string, unknown> {
   if (!Array.isArray(source.gaps)) throw new StructuredOutputError('expected an array', 'gaps')
   source.gaps = source.gaps.map((raw, index) => {
     const item = record(raw, `gaps[${index}]`)
-    requiredText(item.point, `gaps[${index}].point`)
+    const point = requiredText(item.point, `gaps[${index}].point`)
+    if (!hasCandidateEvidence && !point.startsWith('待核实')) item.point = `待核实：${point}`
     enumValue(item.risk, ['high', 'medium', 'low'] as const, `gaps[${index}].risk`)
     text(item.mitigation, `gaps[${index}].mitigation`)
     return item
@@ -141,7 +142,7 @@ function validateRiskReport(value: unknown, nodeIds: ReadonlySet<string>): Recor
   return source
 }
 function json(value: unknown): string { return JSON.stringify(value, null, 2) }
-function newContext(task: TaskRecord): RequestContext { return { requestId: `task:${task.task_id}`, userId: task.user_id, signal: task.signal || new AbortController().signal } }
+function newContext(task: TaskRecord): RequestContext { return { requestId: `task:${task.task_id}`, userId: task.user_id, signal: task.signal || new AbortController().signal, assertActive: task.assertActive } }
 
 export class CopilotPrepService implements CopilotPrepUseCases {
   constructor(private readonly deps: CopilotDependencies) {}
@@ -195,30 +196,43 @@ export class CopilotPrepService implements CopilotPrepUseCases {
     if (!prep) throw new Error('Prep session not found')
     const context = newContext(task)
     try {
+      await assertContextActive(context)
       await this.deps.repository.updatePrepProgress(prepId, task.user_id, '正在并行分析公司信息、岗位要求和简历匹配度...')
-      const [services, resumeText, profileSummary, rawProfile] = await Promise.all([
+      const [services, resume, fitSummary, rawProfile] = await Promise.all([
         this.deps.settings.loadProvider(task.user_id).then((value) => value.services),
         this.deps.resume.text(context).catch(() => ''),
-        this.deps.profile.summary(task.user_id),
+        this.deps.profile.summary(task.user_id, undefined, undefined, { includePredictions: false, evidenceOnly: true, context }),
         this.deps.profile.get ? this.deps.profile.get(context).catch((): Record<string, unknown> => ({})) : Promise.resolve<Record<string, unknown>>({}),
       ])
+      await assertContextActive(context)
+      const resumeText = resume.trim().slice(0, 5000)
+      // Only material visible to the fit step can justify a long-lived prediction.
+      const hasCandidateEvidence = Boolean((resumeText && resumeText !== '未上传简历') || fitSummary.trim())
       const profile = copilotProfileSnapshot(rawProfile)
       const company = (async () => {
         const results = await this.search(context, services.tavily_api_key, prep.company, prep.position)
+        await assertContextActive(context)
         if (!results.length) return validateCompanyReport({ company_name: prep.company || '未知', main_business: '', interviewer_mindset: '', how_to_reference: '', tech_stack: [], interview_style: '无法获取（未配置搜索 API 或搜索无结果）', culture_notes: '', common_focus_areas: [], sources: [] })
         const generated = await this.deps.ai.complete(context, [{ role: 'system', content: '你是面试情报分析师。只返回 JSON。' }, { role: 'user', content: fill(COPILOT_COMPANY_PROMPT, { company: prep.company, position: prep.position, results: json(results) }) }], STRUCTURED_CHAT_OPTIONS)
         return validateCompanyReport(parseJsonResponse(generated))
       })()
       const jd = this.deps.ai.complete(context, [{ role: 'system', content: '你是 JD 分析引擎。只返回 JSON。' }, { role: 'user', content: fill(COPILOT_JD_PROMPT, { jd_text: prep.jd_text.slice(0, 6000) }) }], STRUCTURED_CHAT_OPTIONS)
-      const fit = this.deps.ai.complete(context, [{ role: 'system', content: '你是匹配分析引擎。只返回 JSON。' }, { role: 'user', content: fill(COPILOT_FIT_PROMPT, { jd_text: prep.jd_text.slice(0, 6000), resume_context: resumeText.slice(0, 5000) || '未上传简历', profile_summary: profileSummary }) }], STRUCTURED_CHAT_OPTIONS)
+      const fit = this.deps.ai.complete(context, [{ role: 'system', content: '你是匹配分析引擎。只返回 JSON。' }, { role: 'user', content: fill(COPILOT_FIT_PROMPT, { jd_text: prep.jd_text.slice(0, 6000), resume_context: resumeText || '未上传简历', profile_summary: fitSummary || '暂无可用的画像证据' }) }], STRUCTURED_CHAT_OPTIONS)
       const [companyReport, jdText, fitText] = await Promise.all([company, jd, fit])
+      await assertContextActive(context)
       const jdAnalysis = parseValidated(jdText, validateJdAnalysis)
-      const fitReport = parseValidated(fitText, validateFitReport)
+      const fitReport = parseValidated(fitText, value => validateFitReport(value, hasCandidateEvidence))
+      const role = copilotPredictionRole(prep.position, jdAnalysis)
 
       await this.deps.repository.updatePrepProgress(prepId, task.user_id, '正在生成 HR 提问策略树...')
-      const strategyText = await this.deps.ai.complete(context, [{ role: 'system', content: '你是面试策略引擎。只返回 JSON。' }, { role: 'user', content: fill(COPILOT_STRATEGY_PROMPT, { role_title: jdAnalysis.role_title || '技术岗位', company_report: json(companyReport).slice(0, 3000), jd_analysis: json(jdAnalysis).slice(0, 3000), fit_report: json(fitReport).slice(0, 3000), profile_summary: profileSummary.slice(0, 3000) }) }], STRUCTURED_CHAT_OPTIONS)
+      const strategySummary = role
+        ? await this.deps.profile.summary(task.user_id, undefined, undefined, { predictionRole: role, context })
+        : fitSummary
+      await assertContextActive(context)
+      const strategyText = await this.deps.ai.complete(context, [{ role: 'system', content: '你是面试策略引擎。只返回 JSON。' }, { role: 'user', content: fill(COPILOT_STRATEGY_PROMPT, { role_title: role || '技术岗位', company_report: json(companyReport).slice(0, 3000), jd_analysis: json(jdAnalysis).slice(0, 3000), fit_report: json(fitReport).slice(0, 3000), profile_summary: strategySummary }) }], STRUCTURED_CHAT_OPTIONS)
       const strategy = parseValidated(strategyText, validateStrategyTree)
 
+      await assertContextActive(context)
       await this.deps.repository.updatePrepProgress(prepId, task.user_id, '正在评估风险路径...')
       const nodes = object(strategy.nodes)
       const riskNodes = Object.entries(nodes).flatMap(([nodeId, raw]) => { const node = object(raw); return ['danger', 'caution'].includes(String(node.risk_level)) ? [{ node_id: nodeId, topic: node.topic || '', risk_level: node.risk_level }] : [] })
@@ -228,17 +242,18 @@ export class CopilotPrepService implements CopilotPrepUseCases {
       const risk = parseValidated(riskText, (value) => validateRiskReport(value, new Set(Object.keys(nodes))))
       const companyReportText = json(companyReport)
       const result = { user_id: task.user_id, jd_text: prep.jd_text, resume_context: resumeText.slice(0, 2000), profile, company_report: companyReportText, jd_analysis: jdAnalysis, fit_report: fitReport, question_strategy_tree: strategy, risk_map: risk.risk_map, risk_summary: risk.risk_summary, prep_hints: risk.prep_hints, status: 'done', progress: '准备完成', error: '' }
-      if (context.signal.aborted) throw context.signal.reason || new Error('Task lease was lost')
+      await assertContextActive(context)
       await this.deps.repository.completePrep(prepId, task.user_id, result)
       const predicted = Array.isArray(fitReport.gaps) ? fitReport.gaps.flatMap((raw) => { const gap = object(raw); return gap.risk === 'high' && typeof gap.point === 'string' ? [gap.point] : [] }) : []
-      const role = copilotPredictionRole(prep.position, jdAnalysis)
-      if (!context.signal.aborted && role && predicted.length && this.deps.profile.addPredictedWeakPoints) {
-        try { await this.deps.profile.addPredictedWeakPoints({ userId: task.user_id, topic: role, points: predicted }) }
-        catch { /* prep result remains usable */ }
+      if (hasCandidateEvidence && role && predicted.length && this.deps.profile.addPredictedWeakPoints) {
+        await assertContextActive(context)
+        try { await this.deps.profile.addPredictedWeakPoints({ userId: task.user_id, topic: role, points: predicted, context }) }
+        catch { await assertContextActive(context) /* prep result remains usable on ordinary profile write failures */ }
       }
       return { prep_id: prepId, status: 'done' }
     } catch (error) {
-      if (!context.signal.aborted) await this.deps.repository.failPrep(prepId, task.user_id, error instanceof Error ? error.message.slice(0, 500) : String(error).slice(0, 500))
+      await assertContextActive(context)
+      await this.deps.repository.failPrep(prepId, task.user_id, error instanceof Error ? error.message.slice(0, 500) : String(error).slice(0, 500))
       throw error
     }
   }

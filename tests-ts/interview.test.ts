@@ -3,6 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import {
+  defaultProfile,
   InterviewService,
   PersistentTaskQueue,
   ProfileService,
@@ -164,7 +165,7 @@ describe('resume interview state machine', () => {
     const ai = new FakeAi(['欢迎，请做自我介绍。'])
     const engine = new ResumeInterviewEngine(ai, states, {
       ...profile,
-      async summary(_userId, _topic, _query, options) { return options?.includePredictions === false ? '已观察知识点' : '未经验证的预测' },
+      async summary(_userId, topic, _query, options) { return topic ? '历史情景和到期复习' : options?.includePredictions === false ? '已观察知识点' : '未经验证的预测' },
     })
     const started = await engine.start(context, { sessionId: 'resume-1', targetRole: '后端开发工程师', jobDescription: '负责高并发 API，要求 PostgreSQL 和系统设计。', resumeContext: '做过订单服务' })
     await states.save('resume-1', 'user-a', started.state)
@@ -172,6 +173,9 @@ describe('resume interview state machine', () => {
     expect(prompt).toContain('后端开发工程师')
     expect(prompt).toContain('负责高并发 API')
     expect(prompt).toContain('已观察知识点')
+    expect(prompt).toContain('仅用于选题和追问')
+    expect(prompt).toContain('评分只依据本轮问答')
+    expect(prompt).not.toMatch(/历史情景和到期复习|未经验证的预测/)
     expect(await states.load('resume-1', 'user-a')).toMatchObject({ target_role: '后端开发工程师', job_description: '负责高并发 API，要求 PostgreSQL 和系统设计。' })
     states.close()
   })
@@ -280,10 +284,37 @@ describe('interview application service', () => {
     deps.knowledgeStore.readHighFrequency = async () => '任务调度顺序'
     const service = new InterviewService(deps)
     await service.start(context, { mode: 'topic_drill', topic: 'typescript', num_questions: 1 })
-    expect(profileRequests).toEqual([['user-a', 'typescript', '专项训练：TypeScript\n本轮知识点：事件循环与微任务队列\n高频考点：任务调度顺序']])
+    expect(profileRequests).toEqual([['user-a', 'typescript', '专项训练：TypeScript\n本轮知识点：事件循环与微任务队列\n高频考点：任务调度顺序', { context }]])
     expect(ai.calls[0]![1]!.content).toContain('本轮到期复习：微任务队列')
     expect(ai.calls[0]![1]!.content).toContain('历史语义洞察：上次忽略了饿饿问题')
     sessions.close(); states.close()
+  })
+
+  test.each(['cancel', 'lease'])('stops before generating questions when memory lookup is interrupted (%s)', async (reason) => {
+    const path = await databasePath()
+    const sessions = new BunInterviewSessionRepository(path); sessions.initialize()
+    const states = new BunResumeInterviewStateRepository(path); states.initialize()
+    const ai = new FakeAi([])
+    const controller = new AbortController()
+    const error = new Error(reason)
+    let active = true
+    const request = { ...context, signal: controller.signal, async assertActive() { if (!active) throw error } }
+    const service = new InterviewService(interviewDependencies({
+      sessions, states, ai, knowledgeStore: emptyKnowledgeStore({ typescript: { name: 'TypeScript', icon: '', dir: 'typescript' } }),
+      candidateProfile: {
+        ...profile,
+        async summary(_id, _topic, _query, options) {
+          expect(options?.context).toBe(request)
+          if (reason === 'cancel') controller.abort(error)
+          else active = false
+          return '已观察知识点'
+        },
+      },
+    }))
+    try {
+      await expect(service.start(request, { mode: 'topic_drill', topic: 'typescript', num_questions: 1 })).rejects.toBe(error)
+      expect(ai.calls).toHaveLength(0)
+    } finally { sessions.close(); states.close() }
   })
 
   test('retries an incomplete topic drill batch and sets a bounded output limit', async () => {
@@ -412,6 +443,72 @@ describe('job preparation saved lifecycle', () => {
     deps.ids = { next: () => `job-${++serial}` }
     return { path, sessions, states, ai, deps, service: new InterviewService(deps) }
   }
+
+  test('keeps predictions out of JD previews and limits questions to the effective role', async () => {
+    const h = await setup([preview, questions, questions, questions, questions])
+    const repository = new FileCandidateProfileRepository(join(h.path, '..'))
+    const vectors = new BunKnowledgeVectorRepository(h.path); vectors.initialize()
+    const data = defaultProfile()
+    const now = new Date().toISOString()
+    data.weak_points = [
+      { point: '已观察到的项目问题' },
+      ...['前端框架', '页面布局', '组件通信'].map(point => ({ point, topic: '前端工程师', source: 'predicted', last_seen: now, times_seen: 8 })),
+      { point: '过期预测', topic: input.position, source: 'predicted', last_seen: '2000-01-01' },
+      { point: '服务端预测', topic: input.position, source: 'predicted', last_seen: now },
+      { point: '占位岗位预测', topic: 'JD 备面', source: 'predicted', last_seen: now },
+    ]
+    const embeddings = { async embed() { throw new Error('Unexpected JD retrieval') }, async signature() { return 'test' }, reset() {} }
+    h.deps.profile = new ProfileService({ ...h.deps, repository, vectors, embeddings })
+    try {
+      await repository.save('user-a', data)
+      const plan = await h.service.previewJob(context, { ...input, position: '' })
+      await h.service.startJob(context, { ...input, session_id: plan.session_id, position: '前端工程师' })
+      const direct = await h.service.startJob(context, { ...input, preview_data: { position: '前端工程师', company: '其他公司' } })
+      expect(direct.meta).toMatchObject({ position: input.position, company: input.company })
+      for (const position of ['', 'JD 备面']) {
+        await h.service.startJob(context, { ...input, request_id: crypto.randomUUID(), position, preview_data: { position: '前端工程师' } })
+      }
+      const prompts = h.ai.calls.map(call => call[1]!.content)
+      for (const prompt of prompts) {
+        expect(prompt).toContain('已观察到的项目问题')
+        expect(prompt).not.toMatch(/前端框架|页面布局|组件通信|过期预测|占位岗位预测|历史语义洞察|本轮到期复习/)
+      }
+      expect(prompts.map(prompt => prompt.includes('服务端预测'))).toEqual([false, true, true, false, false])
+    } finally { vectors.close(); h.sessions.close(); h.states.close() }
+  })
+
+  test('scores JD answers independently of the profile and personalized preview, including legacy sessions', async () => {
+    const evaluation = JSON.stringify({ scores: [{ question_id: 1, score: 7 }], overall: { avg_score: 7, summary: '完成' } })
+    const h = await setup([evaluation, evaluation, evaluation, evaluation])
+    const dispatched: TaskRecord[] = []
+    h.deps.tasks = taskDispatcher(dispatched)
+    const question = { id: 1, question: '如何防止重复提交？' }
+    try {
+      for (const [index, jd] of [input.jd_text, input.jd_text, undefined, '  '].entries()) {
+        const sessionId = `review-${index}`
+        h.deps.profile = { ...profile, async summary() { return `画像印记${index}` } }
+        const meta = {
+          company: input.company, position: input.position, jd_text: jd,
+          preview: { company: `预览公司${index}`, position: `预览岗位${index}`, role_summary: `个性化建议${index}`, jd_excerpt: '旧预览里的要求' },
+        }
+        await h.sessions.create({ sessionId, userId: 'user-a', mode: 'jd_prep', questions: [question], meta })
+        await h.service.end(context, sessionId, [{ question_id: 1, answer: '使用幂等键' }])
+        await h.service.runReviewTask(dispatched[index]!)
+        const prompt = h.ai.calls[index]![1]!.content
+        expect(prompt).toContain(question.question)
+        expect(prompt).toContain('使用幂等键')
+        expect(prompt).not.toMatch(/预览公司|预览岗位|个性化建议|画像印记|旧预览里的要求/)
+        if (jd?.trim()) {
+          expect(prompt).toContain(input.jd_text)
+          expect(prompt).toContain(input.company)
+          expect(prompt).toContain(input.position)
+        } else expect(prompt).toContain('通用标准')
+        expect(await h.sessions.get(sessionId, 'user-a')).toMatchObject({ status: 'reviewed', scores: [{ question_id: 1, score: 7 }] })
+      }
+      expect(h.ai.calls[0]).toEqual(h.ai.calls[1])
+      expect(h.ai.calls[2]).toEqual(h.ai.calls[3])
+    } finally { h.sessions.close(); h.states.close() }
+  })
 
   test('persists analysis before practice; restores after reopen and retries without model calls', async () => {
     const h = await setup([preview, questions])

@@ -3,15 +3,15 @@ import { AppError, AuthenticationError } from '../kernel/errors.ts'
 import { parseJsonResponse } from '../kernel/json.ts'
 import { enumValue, finiteNumber, objectArray, record, requiredText, textValue, StructuredOutputError } from '../kernel/structured-output.ts'
 import { STRUCTURED_CHAT_OPTIONS } from '../provider/ports.ts'
-import type { AfterReviewResult, CandidateProfilePort } from '../interview/ports.ts'
+import type { AfterReviewResult, CandidateProfilePort, ProfileSummaryOptions } from '../interview/ports.ts'
 import { hasSavedResumeOverall, resumeOverall } from '../interview/structured-review.ts'
 import type { InterviewSession, TaskRecord } from '../interview/model.ts'
 import type { TopicMap } from '../knowledge/model.ts'
 import { fill } from '../interview/prompts.ts'
 import { defaultProfile, type CandidateProfile, type PendingProfileMemory, type ProfileViewMarker, type RetrospectiveResult, type WeakPoint } from './model.ts'
-import { salience } from './prompt-profile.ts'
+import { salience, wasLastFeedbackRefuted } from './prompt-profile.ts'
 import { coalescePredictions } from './merge.ts'
-import { archiveExpiredPredictions, isActiveObservedWeakPoint, isActivePrediction, isObservedWeakPoint, normalizePredictionText, PREDICTION_CONFIRMED, PREDICTION_DISPROVED, predictionHistory, predictionKey } from './predicted-weak-points.ts'
+import { archiveExpiredPredictions, isActiveObservedWeakPoint, isActivePrediction, isObservedWeakPoint, normalizePredictionText, PREDICTION_CONFIRMED, PREDICTION_DISPROVED, predictionHistory, predictionKey, predictionRole } from './predicted-weak-points.ts'
 import { collectReconcileSnapshot, CONSOLIDATION_ARCHIVE_PREFIX, cosineSimilarity, normalizePointText, pendingReconcileSessions, reconcileProfile, REVIEW_SIMILARITY, STRONG_POINT_SIMILARITY, topicOwners, WEAK_POINT_SIMILARITY, type SessionRoleResolution } from './reconcile.ts'
 import { decisiveScore, replayReviewSchedule } from './spaced-repetition.ts'
 import { correctUnsupportedPraise, linkedScoreSessions, preserveLegacyImprovement, reviewDecision, reviewEvidenceDate } from './review-evidence.ts'
@@ -187,11 +187,21 @@ function validateConsolidation(value: unknown, active: readonly WeakPoint[]): Ar
   })
 }
 
+// Reserve room for both lists even when the narrative alone fills the item.
+// Apply the same rule to old insight rows when rendering them for the model.
+function boundedInsight(content: string, limit: number): string {
+  if (content.length <= limit) return content
+  const lines = content.split(/\n(?=薄弱点：|强项：)/u)
+  const summary = /^(薄弱点：|强项：)/u.test(lines[0]!) ? '' : lines.shift()!
+  const points = lines.slice(0, 2).map(line => line.slice(0, Math.floor(limit / 3))).join('\n')
+  return [summary.slice(0, limit - points.length - (points ? 1 : 0)), points].filter(Boolean).join('\n')
+}
+
 function sessionMemory(extraction: Record<string, unknown>, session: InterviewSession, createdAt: string): PendingProfileMemory {
   const weak = (Array.isArray(extraction.weak_points) ? extraction.weak_points : []).map(object).filter(item => text(item.point))
   const strong = (Array.isArray(extraction.strong_points) ? extraction.strong_points : []).map(object).filter(item => text(item.point))
   const summary = text(extraction.session_summary)
-  const insight = [summary, weak.length ? `薄弱点：${weak.map(item => text(item.point)).join('、')}` : '', strong.length ? `强项：${strong.map(item => text(item.point)).join('、')}` : ''].filter(Boolean).join('\n').slice(0, 2000)
+  const insight = boundedInsight([summary, weak.length ? `薄弱点：${weak.map(item => text(item.point)).join('、')}` : '', strong.length ? `强项：${strong.map(item => text(item.point)).join('、')}` : ''].filter(Boolean).join('\n'), MEMORY_CONTEXT_CHARS)
   const entries: PendingProfileMemory['entries'] = []
   if (summary) entries.push({ chunkType: 'session_summary', content: summary, topic: session.topic || undefined, metadata: { mode: session.mode } })
   if (insight) entries.push({ chunkType: 'insight', content: insight, topic: session.topic || undefined, metadata: { mode: session.mode } })
@@ -571,47 +581,64 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
     }
   }
 
-  async semanticHistory(userId: string, topic: string, query = `${topic} 面试薄弱点 常见错误`, topK = 3): Promise<ProfileMemorySearchResult[]> {
-    try {
-      const rows = await this.deps.vectors.listProfileMemories({ userId, chunkTypes: ['session_summary', 'insight'] })
-      if (!rows.length) return []
-      const queryVector = (await this.deps.embeddings.embed(this.context(userId, 'memory-search'), [query]))[0]
-      if (!queryVector) return []
-      const now = Date.now()
-      const ranked = rows.map((row) => {
-        const timestamp = Date.parse(row.createdAt)
-        const age = Number.isFinite(timestamp) ? Math.max(0, (now - timestamp) / 86_400_000) : 0
-        const decay = MEMORY_DECAY_WEIGHT * (0.5 ** (age / MEMORY_HALF_LIFE_DAYS)) + (1 - MEMORY_DECAY_WEIGHT)
-        return { chunkType: row.chunkType, content: row.content, ...(row.topic ? { topic: row.topic } : {}), ...(row.sessionId ? { sessionId: row.sessionId } : {}), createdAt: row.createdAt, score: cosineSimilarity(queryVector, row.embedding) * decay }
-      }).filter((row) => Number.isFinite(row.score) && row.score > 0 && row.content.trim()).sort((left, right) => right.score - left.score).slice(0, MEMORY_CANDIDATE_COUNT)
-      const sessions = new Map<string, ProfileMemorySearchResult>()
-      const candidates: ProfileMemorySearchResult[] = []
-      for (const row of ranked) {
-        const existing = row.sessionId ? sessions.get(row.sessionId) : undefined
-        if (existing) {
-          // An insight already contains its session summary. Keep that richer
-          // representation at the session's best decayed relevance score.
-          if (row.chunkType === 'insight' && existing.chunkType !== 'insight') {
-            Object.assign(existing, row, { score: existing.score })
-          }
-        } else {
-          const candidate = { ...row }
-          candidates.push(candidate)
-          if (row.sessionId) sessions.set(row.sessionId, candidate)
-        }
+  async semanticHistory(userId: string, topic: string, query = `${topic} 面试薄弱点 常见错误`, topK = 3, context = this.context(userId, 'memory-search')): Promise<ProfileMemorySearchResult[]> {
+    await assertContextActive(context)
+    const available = await this.deps.vectors.hasSearchableMemories?.(userId).catch(() => false)
+    await assertContextActive(context)
+    if (available === false) return []
+    const [queryVector] = await this.deps.embeddings.embed(context, [query]).catch(() => [])
+    await assertContextActive(context)
+    if (!queryVector) return []
+    // Resolve ownership after embedding so a concurrent delete cannot leave a stale snapshot.
+    const rows = await this.deps.vectors.listProfileMemories({ userId, chunkTypes: ['session_summary', 'insight'] }).catch(() => [])
+    await assertContextActive(context)
+    const now = Date.now()
+    const sessions = new Map<string, ProfileMemorySearchResult>()
+    for (const row of rows) {
+      if (!row.sessionId || !row.content.trim()) continue
+      const timestamp = Date.parse(row.createdAt)
+      const age = Number.isFinite(timestamp) ? Math.max(0, (now - timestamp) / 86_400_000) : Infinity
+      const decay = MEMORY_DECAY_WEIGHT * (0.5 ** (age / MEMORY_HALF_LIFE_DAYS)) + (1 - MEMORY_DECAY_WEIGHT)
+      const score = cosineSimilarity(queryVector, row.embedding) * decay
+      if (!Number.isFinite(score) || score <= 0) continue
+      const existing = sessions.get(row.sessionId)
+      // Keep the best session score, but prefer its narrative over a historical weak-point list.
+      if (existing && (existing.chunkType === 'session_summary' && row.chunkType !== 'session_summary'
+        || existing.chunkType === row.chunkType && existing.score >= score)) {
+        existing.score = Math.max(existing.score, score)
+        continue
       }
-      const seen = new Set<string>()
-      return candidates.filter((row) => {
-        const content = row.content.trim()
-        if (seen.has(content)) return false
-        seen.add(content)
-        return true
-      }).slice(0, Math.max(1, topK))
-    } catch { return [] }
+      sessions.set(row.sessionId, {
+        sessionId: row.sessionId, chunkType: row.chunkType, content: row.content, createdAt: row.createdAt,
+        ...(row.topic && { topic: row.topic }), score: Math.max(existing?.score || 0, score),
+      })
+    }
+    const seen = new Set<string>()
+    return [...sessions.values()].sort((a, b) => b.score - a.score).slice(0, MEMORY_CANDIDATE_COUNT).filter(row => {
+      const content = row.content.trim()
+      if (seen.has(content)) return false
+      seen.add(content)
+      return true
+    }).slice(0, Math.max(1, topK))
+  }
+
+  async discardPendingMemory(userId: string, sessionId: string): Promise<boolean> {
+    if (!Object.hasOwn((await this.deps.repository.load(userId))._pending_memory || {}, sessionId)) return false
+    return this.deps.repository.update(userId, profile => {
+      if (!Object.hasOwn(profile._pending_memory || {}, sessionId)) return false
+      delete profile._pending_memory?.[sessionId]
+      if (!Object.keys(profile._pending_memory || {}).length) delete profile._pending_memory
+      trimExtractions(profile)
+      return true
+    })
   }
 
   private async projectSessionMemory(userId: string, sessionId: string, pending: PendingProfileMemory | undefined, context: RequestContext, deferCurrentClear = false): Promise<void> {
     if (!pending) return
+    if (this.deps.vectors.hasSessionMemorySource && !await this.deps.vectors.hasSessionMemorySource(userId, sessionId)) {
+      await this.discardPendingMemory(userId, sessionId)
+      return
+    }
     const entries = pending.entries.filter(entry => entry.chunkType !== 'weak_point')
     // Unlike optional semantic matching, this write must succeed as a whole or remain retryable.
     const vectors = entries.length ? await this.deps.embeddings.embed(this.context(userId, 'memory-write', context), entries.map(entry => entry.content)) : []
@@ -838,8 +865,9 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
     await this.updateProfile(userId, (profile) => { profile.target_role = value })
   }
 
-  async addPredictedWeakPoints(input: { userId: string; topic: string; points: string[] }): Promise<void> {
-    await this.updateProfile(input.userId, (profile, now) => {
+  async addPredictedWeakPoints(input: { userId: string; topic: string; points: string[]; context?: RequestContext }): Promise<void> {
+    await this.updateProfile(input.userId, async (profile, now) => {
+      if (input.context) await assertContextActive(input.context)
       const observed = new Set(profile.weak_points.filter(point => isObservedWeakPoint(point) && !point.archived).map(point => normalizePredictionText(point.point)))
       const predictions = new Map(profile.weak_points.filter(point => point.source === 'predicted').map(point => [predictionKey(point.topic, point.point), point]))
       for (const raw of input.points) {
@@ -861,37 +889,46 @@ export class ProfileService implements ProfileUseCases, CandidateProfilePort {
     })
   }
 
-  async summary(userId: string, topic?: string, memoryQuery?: string, options?: { includePredictions?: boolean }): Promise<string> {
+  async summary(userId: string, topic?: string, memoryQuery?: string, options?: ProfileSummaryOptions): Promise<string> {
     const profile = await this.profile(userId)
     const parts: string[] = []
-    const weak = profile.weak_points.filter((point) => isActiveObservedWeakPoint(point) && (!topic || point.topic === topic)).sort((a, b) => salience(b) - salience(a)).slice(0, topic ? 10 : 6)
-    if (weak.length) parts.push(`已知知识薄弱点：${weak.map((point) => point.point).join('、')}`)
-    if (!topic && options?.includePredictions !== false) {
+    const label = (point: { point: string }) => text(point.point).slice(0, 180)
+    const weak = profile.weak_points.filter(point => isActiveObservedWeakPoint(point) && label(point) && (!topic || point.topic === topic)).sort((a, b) => salience(b) - salience(a)).slice(0, topic ? 10 : 6)
+    if (weak.length) parts.push(`已知知识薄弱点：${weak.map(label).join('、')}`)
+    if (!topic && !options?.evidenceOnly && options?.includePredictions !== false) {
       const now = Date.now()
-      const predicted = profile.weak_points.filter(point => isActivePrediction(point, now)).sort((a, b) => salience(b) - salience(a)).slice(0, 3)
-      if (predicted.length) parts.push(`待验证（JD 预测）\n以下为尚未证实的岗位假设。\n${predicted.map(point => `- ${point.topic || '未标注岗位'}：${point.point}`).join('\n')}`)
+      const role = predictionRole(options?.predictionRole)
+      const predicted = profile.weak_points.filter(point => isActivePrediction(point, now)
+        && (options?.predictionRole === undefined || (role && predictionKey(role, '') === predictionKey(point.topic, ''))))
+        .sort((a, b) => salience(b) - salience(a)).slice(0, 3)
+      if (predicted.length) parts.push(`待验证（JD 预测）\n以下为尚未证实的岗位假设。\n${predicted.map(point => `- ${text(point.topic).slice(0, 80) || '未标注岗位'}：${label(point)}`).join('\n')}`)
     }
-    const consolidated = profile.weak_points.filter((point) => point.source === 'consolidated' && !point.improved && !point.archived).sort((a, b) => Number(b.confidence || 0.7) - Number(a.confidence || 0.7)).slice(0, 3)
-    if (consolidated.length) parts.push(`跨会话规律：\n${consolidated.map((point) => `- ${point.point}`).join('\n')}`)
-    const strong = [...profile.strong_points].sort((a, b) => String(b.first_seen || '').localeCompare(String(a.first_seen || ''))).slice(0, 5)
-    if (strong.length) parts.push(`知识强项：${strong.map((point) => point.point).join('、')}`)
-    const behaviors = Object.entries(profile.behavior_signals).filter(([, value]) => !value.improved && (value.polarity || 'negative') === 'negative').sort(([, left], [, right]) => salience(right as WeakPoint) - salience(left as WeakPoint)).slice(0, 6)
-    if (behaviors.length) parts.push(`行为模式短板：\n${behaviors.map(([key, value]) => `- ${key}: ${value.description || ''}`).join('\n')}`)
+    const consolidated = profile.weak_points.filter(point => point.source === 'consolidated' && !point.improved && !point.archived && !wasLastFeedbackRefuted(point) && label(point)).sort((a, b) => Number(b.confidence || 0.7) - Number(a.confidence || 0.7)).slice(0, 3)
+    if (consolidated.length) parts.push(`跨会话规律：\n${consolidated.map(point => `- ${label(point)}`).join('\n')}`)
+    const strong = profile.strong_points.filter(label).sort((a, b) => String(b.first_seen || '').localeCompare(String(a.first_seen || ''))).slice(0, 5)
+    if (strong.length) parts.push(`知识强项：${strong.map(label).join('、')}`)
+    const behaviors = Object.entries(profile.behavior_signals).filter(([, value]) => !value.improved && (value.polarity || 'negative') === 'negative' && text(value.description)).sort(([, left], [, right]) => salience(right as WeakPoint) - salience(left as WeakPoint)).slice(0, 6)
+    if (behaviors.length) parts.push(`行为模式短板：\n${behaviors.map(([key, value]) => `- ${key.slice(0, 80)}: ${text(value.description).slice(0, 180)}`).join('\n')}`)
+    if (options?.evidenceOnly) return parts.join('\n')
     if (profile.stats.total_sessions) parts.push(`已完成 ${profile.stats.total_sessions} 次模拟面试`)
     if (topic) {
       const mastery = profile.topic_mastery[topic]
-      if (mastery) parts.push(`${topic} 掌握度：${mastery.score ?? Number(mastery.level || 0) * 20}/100 — ${mastery.notes || ''}`)
+      if (mastery) parts.push(`${topic} 掌握度：${mastery.score ?? Number(mastery.level || 0) * 20}/100 — ${text(mastery.notes).slice(0, 400)}`)
       const due = this.dueWeakPoints(profile.weak_points, topic).slice(0, 5)
-      if (due.length) parts.push(`本轮到期复习：${due.map((point) => point.point).join('、')}`)
+      if (due.length) parts.push(`本轮到期复习：${due.map(label).join('、')}`)
       const query = [
         `检索有助于本轮专项训练的历史表现。训练主题：${topic}`,
         memoryQuery?.trim().slice(0, 1500),
         due.length ? `优先复习：${due.map((point) => point.point).join('、').slice(0, 400)}` : '',
         weak.length ? `当前薄弱点：${weak.map((point) => point.point).join('、').slice(0, 400)}` : '',
       ].filter(Boolean).join('\n')
-      const insights = await this.semanticHistory(userId, topic, query)
+      const insights = await this.semanticHistory(userId, topic, query, 3, options?.context)
       if (insights.length) {
-        const history = insights.map((item) => `- [${item.topic || '未分类'} · ${item.createdAt.slice(0, 10)}] ${item.content.slice(0, MEMORY_ITEM_CHARS)}`).join('\n').slice(0, MEMORY_CONTEXT_CHARS)
+        const history = insights.map(item => {
+          const date = item.createdAt ? ` · ${item.createdAt.slice(0, 10)}` : ''
+          const content = item.chunkType === 'insight' ? boundedInsight(item.content, MEMORY_ITEM_CHARS) : item.content.slice(0, MEMORY_ITEM_CHARS)
+          return `- [${item.topic || '未分类'}${date}] ${content}`
+        }).join('\n').slice(0, MEMORY_CONTEXT_CHARS)
         parts.push(`历史语义洞察（历史表现，以当前画像的改善和纠正状态为准）：\n${history}`)
       }
     }

@@ -7,18 +7,22 @@ import {
   CopilotPrepService,
   CopilotRealtimeService,
   CopilotSessionService,
+  defaultProfile,
+  ProfileService,
   type CandidateProfilePort,
   type ChatMessage,
   type CopilotDependencies,
   type CopilotServerEvent,
   type EmbeddingUseCases,
   type PersistentTaskDispatcher,
+  type ProfileDependencies,
   type RequestContext,
   type TaskRecord,
   type TextGenerationUseCases,
 } from '@techspar/core'
 import { BunCopilotRepository } from '@techspar/db'
 import { OpenAiChatDriverFactory } from '@techspar/providers'
+import { dependencyStub, MemoryProfileRepository } from './contracts/real-service-harness.ts'
 import { within } from './helpers/realtime-asr.ts'
 
 const directories: string[] = []
@@ -150,7 +154,8 @@ describe('Copilot preparation', () => {
     const dispatched: TaskRecord[] = []
     const tasks: PersistentTaskDispatcher = { async enqueue(input) { const value = queued(input); dispatched.push(value); return value }, async get() { return undefined } }
     const predicted: string[] = []
-    const profile = { async summary() { return '有后端经验' }, async targetRole() { return '' }, async updateTargetRole() {}, async get() { return { weak_points: snapshotWeakPoints } }, async addPredictedWeakPoints(input: { points: string[] }) { predicted.push(...input.points) } }
+    const longSummary = '业务经验'.repeat(800) + '尾部画像证据'
+    const profile = { async summary() { return longSummary }, async targetRole() { return '' }, async updateTargetRole() {}, async get() { return { weak_points: snapshotWeakPoints } }, async addPredictedWeakPoints(input: { points: string[] }) { predicted.push(...input.points) } }
     const deps = dependencies(repository, tasks, profile)
     const generation = spyOn(deps.ai, 'complete')
     const service = new CopilotPrepService(deps)
@@ -160,6 +165,8 @@ describe('Copilot preparation', () => {
     await service.runPrepTask(dispatched[0]!)
     expect(await service.get(context, 'prep-1')).toMatchObject({ status: 'done', risk_summary: '并发是风险' })
     const stored = await repository.getPrep('prep-1', 'user-a')
+    const strategyPrompt = generation.mock.calls.find(([, messages]) => messages[0]?.content.includes('面试策略引擎'))?.[1][1]?.content
+    expect(strategyPrompt).toContain(longSummary)
     const riskPrompt = generation.mock.calls.find(([, messages]) => messages[0]?.content.includes('风险评估引擎'))?.[1][1]?.content
     expect(riskPrompt).toContain('已观察知识点')
     expect(riskPrompt).not.toContain('误报-')
@@ -170,6 +177,105 @@ describe('Copilot preparation', () => {
     expect(predicted).toEqual(['并发控制'])
     expect(await repository.getPrep('prep-1', 'user-b')).toBeUndefined()
     repository.close()
+  })
+
+  for (const scenario of [
+    { name: 'no material', resume: '', observed: false, knownRole: true, write: false, empty: true },
+    { name: 'only prior predictions and statistics', resume: '   ', observed: false, knownRole: true, write: false },
+    { name: 'a resume placeholder', resume: '未上传简历', observed: false, knownRole: true, write: false },
+    { name: 'an observed weakness alone', resume: '', observed: true, knownRole: true, write: true },
+    { name: 'a resume alone', resume: '负责订单服务', observed: false, knownRole: true, write: true },
+    { name: 'a placeholder role even with a resume', resume: '负责订单服务', observed: false, knownRole: false, write: false },
+  ]) test(`isolates fit and strategy predictions and guards writes with ${scenario.name}`, async () => {
+    const repository = new BunCopilotRepository(await databasePath()); repository.initialize()
+    const profiles = new MemoryProfileRepository()
+    const profile = new ProfileService(dependencyStub<ProfileDependencies>({ repository: profiles }))
+    const initial = defaultProfile()
+    const role = '后端工程师'
+    const yesterday = new Date(Date.now() - 86_400_000).toISOString()
+    if (!scenario.empty) {
+      initial.stats.total_sessions = 42
+      initial.weak_points = [
+        ...[1, 2, 3].map(i => ({ point: `跨岗假设${i}`, topic: '前端工程师', source: 'predicted', times_seen: 5, last_seen: yesterday })),
+        { point: '同岗假设', topic: role, source: 'predicted', last_seen: yesterday },
+        { point: '过期假设', topic: role, source: 'predicted', last_seen: '2010-01-01' },
+        { point: '占位假设', topic: '技术岗位', source: 'predicted', last_seen: yesterday },
+      ]
+    }
+    if (scenario.observed) initial.weak_points.push({ point: '真实观察', source: 'session' })
+    await profiles.save('user-a', initial)
+    const writes = spyOn(profile, 'addPredictedWeakPoints')
+    const tasks: TaskRecord[] = []
+    const deps = dependencies(repository, {
+      async enqueue(input) { const task = queued(input); tasks.push(task); return task },
+      async get() { return undefined },
+    }, profile)
+    deps.resume.text = async () => scenario.resume
+    const original = new CopilotAi()
+    let fitPrompt = ''; let strategyPrompt = ''
+    deps.ai.complete = async (request, messages) => {
+      const response = await original.complete(request, messages)
+      if (messages[0]?.content.includes('JD 分析引擎') && !scenario.knownRole) return JSON.stringify({ ...JSON.parse(response), role_title: '技术岗位' })
+      if (messages[0]?.content.includes('匹配分析引擎')) {
+        fitPrompt = messages[1]!.content
+        const fit = JSON.parse(response)
+        fit.gaps.push({ point: '同岗假设', risk: 'high', mitigation: '复查' })
+        return JSON.stringify(fit)
+      }
+      if (messages[0]?.content.includes('面试策略引擎')) strategyPrompt = messages[1]!.content
+      return response
+    }
+    const service = new CopilotPrepService(deps)
+    try {
+      const { prep_id } = await service.start(context, { jd_text: '开发服务端应用' })
+      await service.runPrepTask(tasks[0]!)
+      expect(fitPrompt).toContain('开发服务端应用')
+      for (const point of ['同岗假设', '跨岗假设', '过期假设', '占位假设']) expect(fitPrompt).not.toContain(point)
+      expect(fitPrompt.includes('真实观察')).toBe(scenario.observed)
+      expect(strategyPrompt.includes('后端工程师：同岗假设')).toBe(scenario.knownRole && !scenario.empty)
+      for (const point of ['跨岗假设', '过期假设', '占位假设']) expect(strategyPrompt).not.toContain(point)
+      const report = await service.get(context, prep_id)
+      expect(JSON.stringify(report.fit_report)).toContain('并发控制')
+      if (!scenario.write && scenario.knownRole) expect(JSON.stringify(report.fit_report)).toContain('待核实')
+      expect(writes).toHaveBeenCalledTimes(scenario.write ? 1 : 0)
+      const stored = await profiles.load('user-a')
+      if (scenario.write) {
+        expect(Date.parse(stored.weak_points.find(point => point.point === '同岗假设')!.last_seen!)).toBeGreaterThan(Date.parse(yesterday))
+        expect(stored.weak_points).toContainEqual(expect.objectContaining({ point: '并发控制', topic: role, source: 'predicted' }))
+      } else expect(stored).toEqual(initial)
+    } finally { writes.mockRestore(); repository.close() }
+  })
+
+  for (const stage of ['strategy summary', 'profile write lock']) test(`losing the lease at the ${stage} stops stale work`, async () => {
+    const repository = new BunCopilotRepository(await databasePath()); repository.initialize()
+    const tasks: TaskRecord[] = []
+    const profiles = new MemoryProfileRepository()
+    const profile = new ProfileService(dependencyStub<ProfileDependencies>({ repository: profiles }))
+    const deps = dependencies(repository, {
+      async enqueue(input) { const task = queued(input); tasks.push(task); return task },
+      async get() { return undefined },
+    }, profile)
+    const generation = spyOn(deps.ai, 'complete')
+    let lost = false
+    const summary = profile.summary.bind(profile)
+    profile.summary = async (...args) => {
+      if (stage === 'strategy summary' && args[3]?.predictionRole) lost = true
+      return summary(...args)
+    }
+    const update = profiles.update.bind(profiles)
+    profiles.update = (userId, mutate) => {
+      if (stage === 'profile write lock') lost = true
+      return update(userId, mutate)
+    }
+    const service = new CopilotPrepService(deps)
+    try {
+      const { prep_id } = await service.start(context, { jd_text: '后端系统设计' })
+      const task = { ...tasks[0]!, async assertActive() { if (lost) throw new Error('lease lost') } }
+      await expect(service.runPrepTask(task)).rejects.toThrow('lease lost')
+      expect(generation.mock.calls.some(([, messages]) => messages[0]?.content.includes('面试策略引擎'))).toBe(stage === 'profile write lock')
+      expect((await repository.getPrep(prep_id, 'user-a'))?.status).toBe(stage === 'profile write lock' ? 'done' : 'running')
+      expect((await profiles.load('user-a')).weak_points).toEqual([])
+    } finally { generation.mockRestore(); repository.close() }
   })
 
   test('keeps same-text predictions and review context scoped to each JD role when position is blank', async () => {

@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { defaultProfile, ProfileService, type CandidateProfile, type InterviewSession, type ProfileDependencies } from '@techspar/core'
-import { BunKnowledgeVectorRepository } from '@techspar/db'
+import { BunInterviewSessionRepository, BunKnowledgeVectorRepository } from '@techspar/db'
 import { FileCandidateProfileRepository } from '@techspar/platform'
 import { boundaryApp, jsonHeaders, unavailable } from './test-app.ts'
 
@@ -20,12 +20,14 @@ async function fixture(output: unknown, initial = defaultProfile()) {
   const root = await mkdtemp(join(tmpdir(), 'techspar-profile-output-'))
   const repository = new FileCandidateProfileRepository(root)
   const vectors = new BunKnowledgeVectorRepository(join(root, 'profile.db')); vectors.initialize()
+  const sessions = new BunInterviewSessionRepository(join(root, 'profile.db')); sessions.initialize()
+  await sessions.create({ sessionId: session.session_id, userId: session.user_id, mode: session.mode })
   await repository.save('user-a', initial)
   const saved = spyOn(repository, 'save'); const updated = spyOn(repository, 'update')
   const replaced = spyOn(vectors, 'replaceSessionMemories'); const appended = spyOn(vectors, 'appendProfileMemories')
   cleanups.push(async () => {
     saved.mockRestore(); updated.mockRestore(); replaced.mockRestore(); appended.mockRestore()
-    vectors.close(); await rm(root, { recursive: true, force: true })
+    sessions.close(); vectors.close(); await rm(root, { recursive: true, force: true })
   })
   let llmCalls = 0; let embeddingCalls = 0
   const service = new ProfileService({
