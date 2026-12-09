@@ -78,14 +78,22 @@ export async function previewJobPrep(
   });
 }
 
+export class JobPrepInputConflict extends Error {}
+
 export async function startJobPrep(
   payload: JobPrepStartBody
 ): Promise<ApiResponse<"/api/job-prep/start", "post">> {
-  return apiJson(`${API_BASE}/job-prep/start`, {
+  const res = await authFetch(`${API_BASE}/job-prep/start`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   });
+  if (res.status === 409) {
+    const body = await res.clone().json().catch(() => null);
+    if (body?.code === "job_prep_input_conflict") throw new JobPrepInputConflict(await readErrorMessage(res));
+  }
+  if (!res.ok) throw new Error(await readErrorMessage(res));
+  return res.json();
 }
 
 export async function sendMessage(

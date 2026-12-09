@@ -10,6 +10,12 @@ export function normalizePredictionText(value: string): string {
   return value.normalize('NFC').replace(/[！-～]/gu, char => char.normalize('NFKC')).toLowerCase().replace(/\s+/gu, '')
 }
 
+/** Generic labels used by previews and older clients do not identify a job. */
+export function predictionRole(value: unknown): string {
+  const role = typeof value === 'string' ? value.trim() : ''
+  return /^(?:JD\s*备面|岗位|技术岗位|未标注岗位|未提供|未指定|未知(?:岗位)?|不详|暂无|unknown|n\/a|-+)$/iu.test(role) ? '' : role
+}
+
 export function predictionKey(role: unknown, point: string): string {
   return `${String(role ?? '').trim().toLocaleLowerCase().replace(/\s+/g, ' ')}\0${normalizePredictionText(point)}`
 }

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, setSystemTime, test } from 'bun:test'
+import { Database } from 'bun:sqlite'
 import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -57,7 +58,7 @@ async function fixture(replies: string[], topics: TopicMap = {}) {
   const resume: ProfileDependencies['resume'] = { async status() { return { has_resume: false } }, async file() { throw new Error() }, async upload() { throw new Error() }, async delete() { throw new Error() }, async text() { return '' }, async parse() { throw new Error() }, async transcribe() { throw new Error() } }
   const knowledgeStore: ProfileDependencies['knowledgeStore'] = { async loadTopics() { return topics }, async saveTopics() {}, async ensureTopic() {}, async listCore() { return [] }, async writeCore() {}, async deleteCore() { return false }, async readHighFrequency() { return '' }, async writeHighFrequency() {} }
   const service = new ProfileService({ repository, sessions, tasks, ai, embeddings, vectors, resume, knowledgeStore })
-  return { service, repository, sessions, vectors, embeddings, embeddingInputs, knowledgeStore }
+  return { service, repository, sessions, vectors, embeddings, embeddingInputs, knowledgeStore, path }
 }
 
 function reviewedSession(input: Partial<InterviewSession> = {}): InterviewSession {
@@ -864,6 +865,7 @@ describe('long-term profile loop', () => {
       behavior_signals: [{ action: 'UPDATE', id: 'reasoning.jump_to_conclusion', snippet: '直接说会阻塞，没有解释原因' }], topic_mastery: { notes: '需要补底层机制' }, avg_score: 3,
     })
     const { service, repository, sessions, vectors } = await fixture([improvedExtraction, regressedExtraction])
+    for (const sessionId of ['high-score', 'low-score']) await sessions.create({ sessionId, userId: 'user-a', mode: 'topic_drill' })
     const initial = defaultProfile()
     initial.weak_points.push({ point: 'GIL 机制理解不清', topic: 'python', source: 'observed', first_seen: '2026-01-01T00:00:00Z', last_seen: '2026-01-01T00:00:00Z', times_seen: 1, improved: false, sr: {} })
     initial.behavior_signals['reasoning.jump_to_conclusion'] = { namespace: 'reasoning', polarity: 'negative', description: '容易跳过推导', first_seen: '2026-01-01T00:00:00Z', last_seen: '2026-01-01T00:00:00Z', times_seen: 1, improved: false, examples: [] }
@@ -899,6 +901,7 @@ describe('long-term profile loop', () => {
     const extraction = JSON.stringify({ session_summary: '本次暴露 GIL 底层机制薄弱', weak_points: [{ point: 'GIL 底层机制说不清', topic: 'python' }], strong_points: [], behavior_signals: [], topic_mastery: { notes: '需要补强' }, avg_score: 3 })
     const consolidation = JSON.stringify({ patterns: [{ statement: '跨领域机制解释停留在表面', supporting_wp_indices: [0, 2, 4], topic: 'cross_cutting', confidence: 0.8 }] })
     const { service, repository, sessions, vectors, embeddingInputs } = await fixture([extraction, consolidation])
+    await sessions.create({ sessionId: 'consolidate', userId: 'user-a', mode: 'topic_drill' })
     const initial = defaultProfile()
     initial.weak_points.push(
       { point: '事务边界解释不清', topic: 'database', source: 'observed', times_seen: 2, improved: false },
@@ -1098,15 +1101,18 @@ describe('long-term profile loop', () => {
   })
 
   test('ranks semantic session memory with time decay and includes due review context', async () => {
-    const { service, repository, sessions, vectors } = await fixture([])
+    const { service, repository, sessions, vectors, path } = await fixture([])
     const profile = defaultProfile()
     profile.weak_points.push({ point: 'GIL 机制需要复习', topic: 'python', source: 'observed', improved: false, sr: { next_review: '2020-01-01', ease_factor: 1.8 } })
     await repository.save('user-a', profile)
     const recent = new Date().toISOString()
     const old = new Date(Date.now() - 60 * 86_400_000).toISOString()
+    for (const sessionId of ['recent', 'old']) await sessions.create({ sessionId, userId: 'user-a', mode: 'topic_drill' })
+    const db = new Database(path)
+    try { db.query("UPDATE sessions SET created_at = ? WHERE session_id = 'old'").run(old) } finally { db.close() }
     await vectors.appendProfileMemories({ userId: 'user-a', entries: [
       { chunkType: 'session_summary', content: '近期洞察', topic: 'python', sessionId: 'recent', metadata: {}, embedding: embedding('记忆检索'), createdAt: recent },
-      { chunkType: 'session_summary', content: '较早洞察', topic: 'python', sessionId: 'old', metadata: {}, embedding: embedding('记忆检索'), createdAt: old },
+      { chunkType: 'session_summary', content: '较早洞察', topic: 'python', sessionId: 'old', metadata: {}, embedding: embedding('记忆检索'), createdAt: recent },
     ] })
     const results = await service.semanticHistory('user-a', 'python', '记忆检索', 5)
     expect(results.map((item) => item.content)).toEqual(['近期洞察', '较早洞察'])
@@ -1120,6 +1126,8 @@ describe('long-term profile loop', () => {
 
   test('retrieves across topics within one user and deduplicates before filling three slots', async () => {
     const { service, sessions, vectors } = await fixture([])
+    for (const sessionId of ['one', 'duplicate', 'two', 'three']) await sessions.create({ sessionId, userId: 'user-a', mode: 'topic_drill' })
+    await sessions.create({ sessionId: 'foreign', userId: 'user-b', mode: 'topic_drill' })
     const createdAt = new Date().toISOString()
     const memory = (content: string, sessionId?: string, chunkType: 'session_summary' | 'insight' = 'session_summary') => ({
       content, sessionId, chunkType, topic: 'distributed', createdAt, embedding: embedding('记忆检索'),
@@ -1127,21 +1135,181 @@ describe('long-term profile loop', () => {
     await vectors.appendProfileMemories({ userId: 'user-a', entries: [
       memory('共享状态解释不足', 'one'),
       memory('共享状态解释不足\n薄弱点：锁的边界', 'one', 'insight'),
-      memory('共享状态解释不足\n薄弱点：锁的边界', 'duplicate'),
+      memory('共享状态解释不足', 'duplicate'),
       memory('事务隔离讲解不完整', 'two'),
-      memory('无会话编号的有效历史'),
+      memory('无会话编号的历史'),
+      memory('其他用户的会话被误关联', 'foreign'),
+      memory('孤立向量', 'deleted'),
+      memory('并发控制', 'three'),
     ] })
     await vectors.appendProfileMemories({ userId: 'user-b', entries: [memory('其他用户的私密历史', 'foreign')] })
     try {
       const result = await service.semanticHistory('user-a', 'python', '记忆检索')
-      expect(result.map(row => row.content)).toEqual(['共享状态解释不足\n薄弱点：锁的边界', '事务隔离讲解不完整', '无会话编号的有效历史'])
+      expect(result.map(row => row.content)).toEqual(['共享状态解释不足', '事务隔离讲解不完整', '并发控制'])
       expect(result.map(row => row.topic)).toEqual(['distributed', 'distributed', 'distributed'])
-      expect(result[0]!.chunkType).toBe('insight')
+      expect(result[0]!.chunkType).toBe('session_summary')
+    } finally { sessions.close(); vectors.close() }
+  })
+
+  test('S-12c: skip empty or stale indexes and propagate cancellation during the last vector read', async () => {
+    const { service, sessions, vectors, embeddingInputs } = await fixture([])
+    const controller = new AbortController()
+    try {
+      expect(await service.semanticHistory('user-a', 'python')).toEqual([])
+      await sessions.create({ sessionId: 'cancel', userId: 'user-a', mode: 'topic_drill' })
+      const row = { sessionId: 'cancel', chunkType: 'insight' as const, content: '旧记录', embedding: embedding('记忆检索'), createdAt: '' }
+      await vectors.appendProfileMemories({ userId: 'user-a', entries: [row] })
+      await vectors.invalidateUserVectors('user-a')
+      expect(await service.semanticHistory('user-a', 'python')).toEqual([])
+      expect(embeddingInputs).toHaveLength(0)
+      await vectors.replaceSessionMemories({ userId: 'user-a', sessionId: 'cancel', entries: [row] })
+      const list = vectors.listProfileMemories.bind(vectors)
+      vectors.listProfileMemories = async input => {
+        const rows = await list(input)
+        controller.abort(new Error('cancelled after read'))
+        return rows
+      }
+      await expect(service.semanticHistory('user-a', 'python', '记忆检索', 3, { ...context, signal: controller.signal })).rejects.toThrow('cancelled after read')
+    } finally { sessions.close(); vectors.close() }
+  })
+
+  test('S-11d: discards a session deleted during query embedding and fills from remaining sessions', async () => {
+    const { service, sessions, vectors, embeddings } = await fixture([])
+    try {
+      for (const sessionId of ['delete', 'keep']) {
+        await sessions.create({ sessionId, userId: 'user-a', mode: 'topic_drill' })
+        await vectors.appendProfileMemories({ userId: 'user-a', entries: [{
+          sessionId, chunkType: 'session_summary', content: sessionId, createdAt: '', embedding: embedding('记忆检索'),
+        }] })
+      }
+      embeddings.embed = async () => {
+        await sessions.delete('delete', 'user-a')
+        return [embedding('记忆检索')]
+      }
+      const result = await service.summary('user-a', 'python')
+      expect(result).toContain('keep')
+      expect(result).not.toContain('delete')
+    } finally { sessions.close(); vectors.close() }
+  })
+
+  test('S-12: keep the best score for narrative summaries and preserve points in long fallback insights', async () => {
+    const long = '详细说明'.repeat(700)
+    const extraction = { session_summary: long, weak_points: [{ point: '薄弱证据' }], strong_points: [{ point: '强项证据' }], behavior_signals: [] }
+    const { service, sessions, vectors, path } = await fixture([JSON.stringify(extraction)])
+    const db = new Database(path)
+    try {
+      for (const sessionId of ['both', 'fallback', 'legacy']) await sessions.create({ sessionId, userId: 'user-a', mode: 'topic_drill' })
+      await service.afterReview({ userId: 'user-a', session: reviewedSession({ session_id: 'fallback' }) })
+      const insight = (await vectors.listProfileMemories({ userId: 'user-a', chunkTypes: ['insight'] }))[0]!
+      expect(insight.content.length).toBeLessThanOrEqual(2000)
+      expect(insight.content).toContain('薄弱点：薄弱证据')
+      expect(insight.content).toContain('强项：强项证据')
+      db.exec("DELETE FROM memory_vectors WHERE chunk_type = 'session_summary'")
+      db.exec("UPDATE sessions SET created_at = NULL WHERE session_id = 'legacy'")
+      const match = embedding('记忆检索')
+      await vectors.appendProfileMemories({ userId: 'user-a', entries: [
+        { sessionId: 'both', chunkType: 'insight', content: '历史弱点列表', embedding: match, createdAt: '' },
+        { sessionId: 'both', chunkType: 'session_summary', content: '纯叙事摘要', embedding: Float32Array.from([0.3, 0.9, 0, 0, 0, 0]), createdAt: '' },
+        { sessionId: 'legacy', chunkType: 'insight', content: `${long}\n薄弱点：旧洞察要点`, embedding: match, createdAt: '1970-01-01T00:00:00Z' },
+      ] })
+      db.query("UPDATE memory_vectors SET embedding = ? WHERE session_id = 'fallback'").run(match)
+      const results = await service.semanticHistory('user-a', 'python', '记忆检索')
+      expect(results.find(row => row.sessionId === 'both')!.score).toBeGreaterThan(0.99)
+      expect(results.find(row => row.sessionId === 'legacy')!.score).toBeCloseTo(0.7)
+      const history = (await service.summary('user-a', 'python', '记忆检索')).split('历史语义洞察')[1]!
+      expect(history).toContain('纯叙事摘要')
+      expect(history).not.toContain('历史弱点列表')
+      expect(history).toContain('薄弱点：薄弱证据')
+      expect(history).toContain('强项：强项证据')
+      expect(history).toContain('薄弱点：旧洞察要点')
+      expect(history).not.toContain('1970')
+    } finally { db.close(); sessions.close(); vectors.close() }
+  })
+
+  test('S-12: a matching insight can recall a narrative with zero or negative similarity in either row order', async () => {
+    const { service, sessions, vectors } = await fixture([])
+    try {
+      for (const sessionId of ['zero', 'negative', 'miss', 'invalid']) await sessions.create({ sessionId, userId: 'user-a', mode: 'topic_drill' })
+      const match = embedding('记忆检索')
+      const zero = embedding('事务')
+      const negative = Float32Array.from([-1, 0, 0, 0, 0, 0])
+      const row = (sessionId: string, chunkType: 'session_summary' | 'insight', content: string, vector: Float32Array) =>
+        ({ sessionId, chunkType, content, embedding: vector, createdAt: '' })
+      await vectors.appendProfileMemories({ userId: 'user-a', entries: [
+        row('zero', 'insight', '薄弱点：旧清单一', match),
+        row('zero', 'session_summary', '低相关摘要', negative),
+        row('zero', 'session_summary', '叙事一', zero),
+        row('negative', 'session_summary', '叙事二', negative),
+        row('negative', 'insight', '薄弱点：旧清单二', match),
+        row('miss', 'session_summary', '未命中摘要', zero),
+        row('miss', 'insight', '未命中洞察', negative),
+        row('invalid', 'session_summary', '无效向量摘要', new Float32Array(6)),
+        row('invalid', 'session_summary', '维度错误摘要', Float32Array.from([1, 0])),
+        row('invalid', 'insight', '可用洞察', match),
+      ] })
+      const hits = await service.semanticHistory('user-a', 'python', '记忆检索', 10)
+      expect(hits.map(hit => hit.content).sort()).toEqual(['叙事一', '叙事二', '可用洞察'].sort())
+      expect(hits.every(hit => hit.score > 0.99)).toBeTrue()
+      const prompt = await service.summary('user-a', 'python', '记忆检索')
+      expect(prompt).toContain('叙事一')
+      expect(prompt).toContain('叙事二')
+      expect(prompt).not.toContain('旧清单')
+    } finally { sessions.close(); vectors.close() }
+  })
+
+  test('S-12b: apply the latest feedback before limiting patterns in training, preparation and fit evidence', async () => {
+    const { service, repository, sessions, vectors } = await fixture([])
+    try {
+      const profile = defaultProfile()
+      const history = [{ event: 'user_refuted', date: '2026-03-02' }, { event: 'user_confirmed', date: '2026-03-01' }]
+      profile.weak_points = [{ point: '被否定的规律', source: 'consolidated', confidence: 0.95, history }]
+      profile.stats.total_sessions = 9
+      await repository.save('user-a', profile)
+      expect(await service.summary('user-a', undefined, undefined, { evidenceOnly: true })).toBe('')
+      for (const point of ['规律甲', '规律乙', '规律丙']) profile.weak_points.push({ point, source: 'consolidated', confidence: 0.8 })
+      await repository.save('user-a', profile)
+      for (const topic of [undefined, 'python']) {
+        const summary = await service.summary('user-a', topic)
+        expect(summary).not.toContain('被否定的规律')
+        expect(summary).toContain('规律丙')
+      }
+      history.push({ event: 'user_confirmed', date: '2026-03-03' })
+      await repository.save('user-a', profile)
+      for (const topic of [undefined, 'python']) expect(await service.summary('user-a', topic)).toContain('被否定的规律')
+    } finally { sessions.close(); vectors.close() }
+  })
+
+  for (const reason of ['cancel', 'lease', 'outage']) test(`S-12c: propagate the caller context through history embedding (${reason})`, async () => {
+    const { service, sessions, repository, vectors, embeddings } = await fixture([])
+    const controller = new AbortController()
+    let lost = false
+    const request = { userId: 'user-a', requestId: 'real-request', signal: controller.signal, async assertActive() { if (lost) throw new Error('lease lost') } }
+    try {
+      await sessions.create({ sessionId: 'one', userId: 'user-a', mode: 'topic_drill' })
+      await vectors.appendProfileMemories({ userId: 'user-a', entries: [{ sessionId: 'one', content: '历史', chunkType: 'insight', createdAt: '', embedding: embedding('记忆检索') }] })
+      const profile = defaultProfile()
+      profile.weak_points.push({ point: '主动复习', topic: 'python' })
+      await repository.save('user-a', profile)
+      let received: RequestContext | undefined
+      embeddings.embed = async ctx => {
+        received = ctx
+        if (reason === 'cancel') controller.abort(new Error('cancelled'))
+        if (reason === 'lease') { lost = true; return [embedding('记忆检索')] }
+        throw new Error('provider error')
+      }
+      const pending = service.summary('user-a', 'python', '记忆检索', { context: request })
+      if (reason === 'outage') {
+        const summary = await pending
+        expect(summary).toContain('主动复习')
+        expect(summary).not.toContain('历史语义洞察')
+      } else await expect(pending).rejects.toThrow(reason === 'cancel' ? 'cancelled' : 'lease lost')
+      expect(received).toBe(request)
     } finally { sessions.close(); vectors.close() }
   })
 
   test('uses only active training needs in the query and bounds historical context', async () => {
     const { service, repository, sessions, vectors, embeddingInputs, embeddings } = await fixture([])
+    for (const index of [0, 1, 2]) await sessions.create({ sessionId: `session-${index}`, userId: 'user-a', mode: 'topic_drill' })
     const profile = defaultProfile()
     profile.weak_points.push(
       { point: 'GIL 调度机制', topic: 'python', improved: false, sr: { next_review: '2020-01-01' } },

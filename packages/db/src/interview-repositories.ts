@@ -284,7 +284,13 @@ export class BunInterviewSessionRepository implements InterviewSessionRepository
       this.sqlite.query('DELETE FROM resume_interview_state WHERE session_id = $id AND user_id = $userId').run({ $id: sessionId, $userId: userId })
       const hasTasks = this.sqlite.query<{ present: number }, []>("SELECT 1 AS present FROM sqlite_master WHERE type = 'table' AND name = 'tasks'").get()
       if (hasTasks) this.sqlite.query('DELETE FROM tasks WHERE task_id = $id AND user_id = $userId').run({ $id: sessionId, $userId: userId })
-      return this.sqlite.query('DELETE FROM sessions WHERE session_id = $id AND user_id = $userId').run({ $id: sessionId, $userId: userId }).changes > 0
+      const deleted = this.sqlite.query('DELETE FROM sessions WHERE session_id = $id AND user_id = $userId').run({ $id: sessionId, $userId: userId }).changes > 0
+      // Copilot reviews use their own sessions row. Documents can reuse the same
+      // session_id column for an unrelated document ID.
+      if (deleted && this.sqlite.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'memory_vectors'").get()) {
+        this.sqlite.query("DELETE FROM memory_vectors WHERE user_id = ? AND session_id = ? AND chunk_type IN ('session_summary', 'insight')").run(userId, sessionId)
+      }
+      return deleted
     })
     return transaction()
   }

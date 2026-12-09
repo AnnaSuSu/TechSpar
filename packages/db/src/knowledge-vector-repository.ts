@@ -19,6 +19,20 @@ function metadata(value: string | null): Record<string, unknown> {
   try { const parsed = JSON.parse(value || '{}'); return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : {} } catch { return {} }
 }
 
+function memoryDate(value: string | null): string {
+  const date = value?.trim()
+  if (!date || !/^\d{4}-\d\d-\d\d(?:[T ]|$)/.test(date)) return ''
+  // SQLite CURRENT_TIMESTAMP is in UTC. Older readers used the Unix epoch
+  // as a placeholder for missing dates, which must not reach the prompt.
+  const sqlite = /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)?$/.test(date)
+  const time = Date.parse(sqlite ? date.replace(' ', 'T') + 'Z' : date)
+  if (!Number.isFinite(time) || time <= 0) return ''
+  // Date.parse may normalize e.g. 2026-02-30 into March.
+  const day = date.slice(0, 10)
+  if (!new Date(day).toJSON()?.startsWith(day)) return ''
+  return new Date(time).toISOString()
+}
+
 export class BunKnowledgeVectorRepository implements KnowledgeVectorRepository, ProfileVectorMemoryPort {
   private readonly sqlite: Database
 
@@ -123,26 +137,49 @@ export class BunKnowledgeVectorRepository implements KnowledgeVectorRepository, 
     this.sqlite.transaction(() => this.insertProfileMemories(input))()
   }
 
+  private hasSource(userId: string, sessionId: string): boolean {
+    return Boolean(sessionId.trim() && this.sqlite.query('SELECT 1 FROM sessions WHERE user_id = ? AND session_id = ?').get(userId, sessionId))
+  }
+
+  async hasSessionMemorySource(userId: string, sessionId: string): Promise<boolean> {
+    return this.hasSource(userId, sessionId)
+  }
+
+  async hasSearchableMemories(userId: string): Promise<boolean> {
+    // Avoid paying for query embedding when there are no eligible memories.
+    return Boolean(this.sqlite.query(`
+      SELECT 1 FROM memory_vectors m JOIN sessions s ON s.session_id = m.session_id AND s.user_id = m.user_id
+      WHERE m.user_id = ? AND m.chunk_type IN ('session_summary', 'insight') AND trim(m.session_id) <> ''
+        AND COALESCE(CASE WHEN json_valid(m.metadata) THEN json_extract(m.metadata, '$.embedding_stale') END, 0) IN (0, '')
+      LIMIT 1
+    `).get(userId))
+  }
+
   async replaceSessionMemories(input: { userId: string; sessionId: string; entries: readonly ProfileMemoryEntry[] }): Promise<void> {
-    if (!input.sessionId || input.entries.some(entry => entry.sessionId !== input.sessionId)) throw new Error('Invalid memory session')
+    if (!input.sessionId.trim() || input.entries.some(entry => entry.sessionId !== input.sessionId)) throw new Error('Invalid memory session')
     this.sqlite.transaction(() => {
+      // Embedding may have finished after the source session was deleted.
+      if (!this.hasSource(input.userId, input.sessionId)) return
       this.sqlite.query("DELETE FROM memory_vectors WHERE user_id = $userId AND session_id = $sessionId AND chunk_type IN ('session_summary', 'insight', 'weak_point')")
         .run({ $userId: input.userId, $sessionId: input.sessionId })
       this.insertProfileMemories(input)
-    })()
+    }).immediate()
   }
 
   async listProfileMemories(input: { userId: string; chunkTypes?: readonly ProfileMemoryEntry['chunkType'][]; topic?: string }): Promise<ProfileMemoryEntry[]> {
-    type Row = { chunk_type: ProfileMemoryEntry['chunkType']; content: string; topic: string | null; session_id: string | null; metadata: string | null; embedding: Uint8Array; created_at: string | null }
+    type Row = { chunk_type: ProfileMemoryEntry['chunkType']; content: string; topic: string | null; session_id: string; metadata: string | null; embedding: Uint8Array; session_date: string | null }
     const allowedTypes: readonly ProfileMemoryEntry['chunkType'][] = ['session_summary', 'insight', 'weak_point']
     const chunkTypes = input.chunkTypes?.length
       ? allowedTypes.filter((type) => input.chunkTypes!.includes(type))
       : allowedTypes
     if (!chunkTypes.length) return []
     const typeList = chunkTypes.map((type) => `'${type}'`).join(', ')
-    const rows = input.topic === undefined
-      ? this.sqlite.query<Row, { $userId: string }>(`SELECT chunk_type, content, topic, session_id, metadata, embedding, created_at FROM memory_vectors WHERE user_id = $userId AND chunk_type IN (${typeList})`).all({ $userId: input.userId })
-      : this.sqlite.query<Row, { $userId: string; $topic: string }>(`SELECT chunk_type, content, topic, session_id, metadata, embedding, created_at FROM memory_vectors WHERE user_id = $userId AND topic = $topic AND chunk_type IN (${typeList})`).all({ $userId: input.userId, $topic: input.topic })
+    const rows = this.sqlite.query<Row, { $userId: string; $topic: string | null }>(`
+      SELECT m.chunk_type, m.content, m.topic, m.session_id, m.metadata, m.embedding, s.created_at AS session_date
+      FROM memory_vectors m JOIN sessions s ON s.session_id = m.session_id AND s.user_id = m.user_id
+      WHERE m.user_id = $userId AND m.chunk_type IN (${typeList}) AND trim(m.session_id) <> ''
+        AND ($topic IS NULL OR m.topic = $topic)
+    `).all({ $userId: input.userId, $topic: input.topic ?? null })
     return rows.flatMap((row) => {
       const details = metadata(row.metadata)
       if (details.embedding_stale) return []
@@ -150,10 +187,11 @@ export class BunKnowledgeVectorRepository implements KnowledgeVectorRepository, 
         chunkType: row.chunk_type,
         content: row.content,
         ...(row.topic ? { topic: row.topic } : {}),
-        ...(row.session_id ? { sessionId: row.session_id } : {}),
+        sessionId: row.session_id,
         metadata: details,
         embedding: fromBlob(row.embedding),
-        createdAt: row.created_at || new Date(0).toISOString(),
+        // A late projection can be years newer than the interview.
+        createdAt: memoryDate(row.session_date),
       }]
     })
   }

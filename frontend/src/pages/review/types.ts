@@ -48,6 +48,7 @@ export interface ReviewOverall {
 }
 
 export interface ReviewMeta {
+  jd_input?: { company: string; position: string };
   company?: string;
   position?: string;
   jd_text?: string;

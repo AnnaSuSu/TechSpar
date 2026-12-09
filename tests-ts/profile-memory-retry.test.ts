@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { Database } from 'bun:sqlite'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { PersistentTaskQueue, ProfileService, InterviewService, RecordingService, defaultProfile, mergeProfiles, sm2Update, type CandidateProfileRepository, type InterviewSession, type InterviewDependencies, type ProfileDependencies, type ProfileMemoryEntry, type TaskRecord, type RequestContext, type CandidateProfilePort, type TopicMap } from '@techspar/core'
@@ -16,18 +16,21 @@ function session(sessionId = 'session-1'): InterviewSession {
   return { session_id: sessionId, user_id: 'user-a', mode: 'topic_drill', topic: 'python', questions: [{ id: 1, question: 'GIL?', focus_area: 'GIL', difficulty: 3 }], transcript: [{ role: 'user', content: 'Partial answer' }], scores: [{ question_id: 1, score: 7 }], overall: { avg_score: 7 }, review: 'Saved review', status: 'reviewed', meta: {}, weak_points: [], reference_answers: {}, review_error: null, created_at: '', updated_at: '' }
 }
 
-async function fixture() {
+async function fixture(seedSession = true) {
   const root = await mkdtemp(join(tmpdir(), 'techspar-memory-retry-'))
   const path = join(root, 'test.db')
   const repository = new FileCandidateProfileRepository(root)
   const vectors = new BunKnowledgeVectorRepository(path); vectors.initialize()
-  cleanups.push(async () => { vectors.close(); await rm(root, { recursive: true, force: true }) })
+  const sessions = new BunInterviewSessionRepository(path); sessions.initialize()
+  cleanups.push(async () => { sessions.close(); vectors.close(); await rm(root, { recursive: true, force: true }) })
+  if (seedSession) await sessions.create({ userId: 'user-a', sessionId: 'session-1', mode: 'topic_drill' })
   let llmCalls = 0
   let failure: 'none' | 'embedding' | 'storage' | 'partial' | 'nan' | 'dimension' = 'none'
   const deps: ProfileDependencies = {
     repository, vectors: {
       appendProfileMemories: vectors.appendProfileMemories.bind(vectors),
       listProfileMemories: vectors.listProfileMemories.bind(vectors),
+      hasSessionMemorySource: vectors.hasSessionMemorySource.bind(vectors),
       async replaceSessionMemories(input) {
         if (failure === 'storage') throw new Error('synthetic storage outage')
         await vectors.replaceSessionMemories(input)
@@ -49,7 +52,16 @@ async function fixture() {
     sessions: {} as ProfileDependencies['sessions'], tasks: {} as ProfileDependencies['tasks'],
     resume: {} as ProfileDependencies['resume'], knowledgeStore: {} as ProfileDependencies['knowledgeStore'],
   }
-  return { root, path, repository, vectors, deps, service: new ProfileService(deps), calls: () => llmCalls, fail: (value: typeof failure) => { failure = value } }
+  return { root, path, repository, vectors, sessions, deps, service: new ProfileService(deps), calls: () => llmCalls, fail: (value: typeof failure) => { failure = value } }
+}
+
+function deletionService(f: Awaited<ReturnType<typeof fixture>>) {
+  return new InterviewService({
+    sessions: f.sessions, profile: f.service, ai: f.deps.ai, tasks: f.deps.tasks, resume: f.deps.resume,
+    knowledgeStore: f.deps.knowledgeStore, ids: { next: () => 'unused' },
+    states: unavailable as InterviewDependencies['states'], knowledge: unavailable as InterviewDependencies['knowledge'],
+    settings: unavailable as InterviewDependencies['settings'],
+  })
 }
 
 describe('retryable profile memory projection', () => {
@@ -105,7 +117,9 @@ describe('retryable profile memory projection', () => {
       expect(after._pending_memory?.['session-1']).toBeUndefined()
       const rows = await f.vectors.listProfileMemories({ userId: 'user-a' })
       expect(rows).toHaveLength(2)
-      expect(rows.every(row => row.createdAt === before._pending_memory!['session-1']!.createdAt)).toBeTrue()
+      const source = await f.sessions.get('session-1', 'user-a')
+      const sourceTime = new Date(source!.created_at.replace(' ', 'T') + 'Z').toISOString()
+      expect(rows.map(row => row.createdAt)).toEqual([sourceTime, sourceTime])
       await restarted.afterReview(input)
       expect(await f.vectors.listProfileMemories({ userId: 'user-a' })).toHaveLength(2)
       expect(f.calls()).toBe(1)
@@ -142,6 +156,7 @@ describe('retryable profile memory projection', () => {
       for (let index = 0; index < 110; index++) cache[`old-${index}`] = { session_summary: 'old' }
     })
     f.fail('none')
+    await f.sessions.create({ userId: 'user-a', sessionId: 'new-session', mode: 'topic_drill' })
     await f.service.afterReview({ userId: 'user-a', session: session('new-session') })
     const before = await f.repository.load('user-a')
     expect((before.session_extractions as Record<string, unknown>)['session-1']).toEqual(extraction)
@@ -153,6 +168,87 @@ describe('retryable profile memory projection', () => {
     await f.service.afterReview({ userId: 'user-a', session: session() })
     expect((await f.repository.load('user-a')).stats).toEqual(before.stats)
     expect(f.calls()).toBe(2)
+  })
+
+  test('S-11d: DELETE reports the committed session deletion even when profile.json is corrupt', async () => {
+    const f = await fixture()
+    await f.sessions.create({ userId: 'user-a', sessionId: 'keep', mode: 'topic_drill' })
+    await f.repository.save('user-a', defaultProfile())
+    const path = join(f.root, 'users', 'user-a', 'profile', 'profile.json')
+    await writeFile(path, '{broken')
+    const app = boundaryApp({ interview: deletionService(f), profile: f.service })
+    const remove = () => app.request('/api/interview/session/session-1', { method: 'DELETE', headers: jsonHeaders })
+    const response = await remove()
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ ok: true })
+    expect(await f.sessions.get('session-1', 'user-a')).toBeUndefined()
+    expect(await f.sessions.get('keep', 'user-a')).toBeDefined()
+    expect(await readFile(path, 'utf8')).toBe('{broken')
+    await f.repository.save('user-a', defaultProfile())
+    expect((await remove()).status).toBe(404)
+  })
+
+  test('S-11d: a failed SQLite deletion leaves the pending projection intact', async () => {
+    const f = await fixture()
+    f.fail('storage')
+    await expect(f.service.afterReview({ userId: 'user-a', session: session() })).rejects.toThrow('storage outage')
+    const db = new Database(f.path)
+    try { db.exec("CREATE TRIGGER fail_delete BEFORE DELETE ON sessions BEGIN SELECT RAISE(ABORT, 'delete failed'); END") }
+    finally { db.close() }
+    const request = { requestId: 'delete', userId: 'user-a', signal: new AbortController().signal }
+    await expect(deletionService(f).delete(request, 'session-1')).rejects.toThrow('delete failed')
+    expect(await f.sessions.get('session-1', 'user-a')).toBeDefined()
+    expect((await f.repository.load('user-a'))._pending_memory?.['session-1']).toBeDefined()
+  })
+
+  test('S-11d: deleting a session discards only its pending projection and a late retry never embeds it', async () => {
+    const f = await fixture()
+    await f.sessions.create({ userId: 'user-a', sessionId: 'keep', mode: 'topic_drill' })
+    f.fail('storage')
+    for (const id of ['session-1', 'keep']) {
+      await expect(f.service.afterReview({ userId: 'user-a', session: session(id) })).rejects.toThrow('storage outage')
+    }
+    const before = await f.repository.load('user-a')
+    expect(before._pending_memory?.['session-1']).toBeDefined()
+    const interview = deletionService(f)
+    const request = { requestId: 'delete', userId: 'user-a', signal: new AbortController().signal }
+    const update = f.repository.update.bind(f.repository)
+    f.repository.update = async () => { throw new Error('temporary file failure') }
+    expect(await interview.delete(request, 'session-1')).toEqual({ ok: true })
+    expect(await f.sessions.get('session-1', 'user-a')).toBeUndefined()
+    expect((await f.repository.load('user-a'))._pending_memory).toEqual(before._pending_memory)
+    await expect(interview.delete(request, 'session-1')).rejects.toThrow('temporary file failure')
+    f.repository.update = update
+    expect(await interview.delete(request, 'session-1')).toEqual({ ok: true })
+    await expect(interview.delete(request, 'session-1')).rejects.toThrow('Session not found')
+    const after = await f.repository.load('user-a')
+    expect(after._pending_memory).toEqual({ keep: before._pending_memory!.keep })
+    expect(after.stats).toEqual(before.stats)
+
+    // Restore a pre-delete JSON snapshot to simulate a crash between SQLite commit and file cleanup.
+    await f.repository.save('user-a', before)
+    f.fail('none')
+    f.deps.embeddings.embed = async () => { throw new Error('deleted text must not reach the provider') }
+    await f.service.afterReview({ userId: 'user-a', session: session() })
+    expect((await f.repository.load('user-a'))._pending_memory).toEqual(after._pending_memory)
+    expect(await f.vectors.listProfileMemories({ userId: 'user-a' })).toEqual([])
+    expect(f.calls()).toBe(2)
+  })
+
+  test('S-11d: a delete while projection is embedding cannot restore the vectors', async () => {
+    const f = await fixture()
+    const entered = gate(); const release = gate()
+    f.deps.embeddings.embed = async (context, texts) => {
+      if (context.requestId.includes('memory-write')) { entered.resolve(); await release.promise }
+      return texts.map(() => Float32Array.from([1, 0]))
+    }
+    const projecting = f.service.afterReview({ userId: 'user-a', session: session() })
+    await entered.promise
+    try { expect(await f.sessions.delete('session-1', 'user-a')).toBeTrue() } finally { release.resolve() }
+    await projecting
+    expect((await f.repository.load('user-a'))._pending_memory).toBeUndefined()
+    const db = new Database(f.path)
+    try { expect(db.query('SELECT count(*) AS n FROM memory_vectors').get()).toEqual({ n: 0 }) } finally { db.close() }
   })
 
   test('keeps pending snapshots intact when merging portable profiles', async () => {
@@ -195,9 +291,8 @@ describe('retryable profile memory projection', () => {
 
   for (const mode of ['topic_drill', 'jd_prep', 'resume', 'recording'] as const) {
     test(`${mode}: HTTP retry preserves the saved review and completes only the failed profile work`, async () => {
-      const f = await fixture()
-      const sessions = new BunInterviewSessionRepository(f.path); sessions.initialize()
-      cleanups.push(async () => sessions.close())
+      const f = await fixture(false)
+      const { sessions } = f
       const saved = { ...session(), mode }
       await sessions.create({ sessionId: saved.session_id, userId: saved.user_id, mode, topic: saved.topic!, questions: saved.questions })
       await sessions.saveReview({ sessionId: saved.session_id, userId: saved.user_id, review: saved.review!, scores: saved.scores, overall: saved.overall })
@@ -253,9 +348,11 @@ describe('retryable profile memory projection', () => {
 
   test('replaces only the intended session and rolls back the whole replacement on an insert failure', async () => {
     const f = await fixture()
+    await f.sessions.create({ userId: 'user-a', sessionId: 'other', mode: 'topic_drill' })
+    await f.sessions.create({ userId: 'user-b', sessionId: 'other-user', mode: 'topic_drill' })
     const entry: ProfileMemoryEntry = { chunkType: 'insight', content: 'old', sessionId: 'session-1', embedding: Float32Array.from([1, 0]), createdAt: '2026-01-01T00:00:00Z' }
     await f.vectors.appendProfileMemories({ userId: 'user-a', entries: [entry, { ...entry, sessionId: 'other' }] })
-    await f.vectors.appendProfileMemories({ userId: 'user-b', entries: [entry] })
+    await f.vectors.appendProfileMemories({ userId: 'user-b', entries: [{ ...entry, sessionId: 'other-user' }] })
     await f.vectors.replaceChunks({ userId: 'user-a', chunkType: 'personal_document_chunk', chunks: [{ content: 'document', source: 'doc', embedding: entry.embedding }] })
     const db = new Database(f.path)
     try {
@@ -288,6 +385,7 @@ describe('retryable profile memory projection', () => {
 
   test('skips weak_point entries when retrying legacy pending snapshots and clears legacy rows', async () => {
     const f = await fixture()
+    await f.sessions.create({ userId: 'user-a', sessionId: 'session-2', mode: 'topic_drill' })
     const createdAt = '2026-01-01T00:00:00.000Z'
     const stored = defaultProfile()
     stored.session_extractions = { 'session-1': extraction, 'session-2': { weak_points: [{ point: 'legacy only' }] } }
@@ -792,6 +890,7 @@ describe('embedding failure compensation and retry reconciliation', () => {
     f.setUpdateFailure('throw')
     f.setMemoryWriteFailure('throw')
     const s = makeSession({ session_id: 's-8b', created_at: '2026-04-02T10:00:00.000Z' })
+    await f.sessions.create({ sessionId: s.session_id, userId: s.user_id, mode: s.mode })
     await expect(f.service.afterReview({ userId: 'user-a', session: s })).rejects.toThrow()
 
     // Retry while reconcile fails (partial) but memory-write succeeds.

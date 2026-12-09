@@ -22,7 +22,7 @@ export function salience(point: WeakPoint): number {
   return (0.5 ** (age / 30)) * (1 + Math.min(Math.log2(Number(point.times_seen || 1)), 2))
 }
 
-function wasLastFeedbackRefuted(point: WeakPoint): boolean {
+export function wasLastFeedbackRefuted(point: WeakPoint): boolean {
   if (!Array.isArray(point.history)) return false
   let latestDate = ''
   let refuted = false

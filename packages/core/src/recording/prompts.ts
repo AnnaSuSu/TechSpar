@@ -16,7 +16,7 @@ export const RECORDING_DUAL_EVAL_PROMPT = `你是资深技术面试官，正在�
 ## 候选人的回答
 {qa_pairs}
 
-逐题评估，并判断已知薄弱点是否改善、是否出现新薄弱点以及整体趋势。候选人用自己的话说，只要核心理解正确就给分。
+逐题评分只依据本次录音中的问答。候选人用自己的话说，只要核心理解正确就给分。画像仅用于 overall.longitudinal 中的纵向比较，不参与评分。
 
 只返回 JSON：
 {"scores":[{"question_id":1,"score":7,"assessment":"点评","improvement":"改进建议","understanding":"核心理解正确","weak_point":null,"key_missing":[]}],"overall":{"avg_score":7,"summary":"整体评价","new_weak_points":[],"new_strong_points":[],"communication_observations":{"style_update":"","new_habits":[],"new_suggestions":[]},"thinking_patterns":{"new_strengths":[],"new_gaps":[]},"longitudinal":{"improved_points":[],"persisting_points":[],"new_concerns":[]}}}
@@ -31,7 +31,7 @@ export const RECORDING_SOLO_EVAL_PROMPT = `你是资深技术面试官，正在�
 ## 候选人的技术表达
 {transcript}
 
-从知识覆盖、理解深度、准确性和表达质量评估，并判断历史薄弱点是否改善。
+逐知识点评分只依据本次录音转写，从知识覆盖、理解深度、准确性和表达质量评估。画像仅用于 overall.longitudinal 中的纵向比较，不参与评分。
 
 只返回 JSON：
 {"topics_covered":[{"id":1,"topic":"知识点","domain":"技术领域","score":7,"assessment":"评价","understanding":"核心理解正确","errors":[],"missing":[]}],"overall":{"avg_score":7,"summary":"整体评价","new_weak_points":[],"new_strong_points":[],"communication_observations":{"style_update":"","new_habits":[],"new_suggestions":[]},"thinking_patterns":{"new_strengths":[],"new_gaps":[]},"longitudinal":{"improved_points":[],"persisting_points":[],"new_concerns":[]}}}`

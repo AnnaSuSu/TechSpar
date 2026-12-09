@@ -4,7 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { CopilotSessionService, copilotTranscript, COPILOT_TRANSCRIPT_LIMIT, type CopilotSessionState, type CopilotReviewInput, type RequestContext } from '@techspar/core'
-import { BunCopilotRepository } from '@techspar/db'
+import { BunCopilotRepository, BunInterviewSessionRepository, BunKnowledgeVectorRepository } from '@techspar/db'
 import { boundaryApp, jsonHeaders } from './contracts/test-app.ts'
 
 const cleanups: Array<() => void | Promise<void>> = []
@@ -122,6 +122,24 @@ describe('Copilot session review', () => {
     expect(f.reviews.size).toBe(1)
     expect(await f.repository.getPrep('prep', 'user-a')).toBeDefined()
     expect(await f.repository.loadSession('live', 'user-a')).toBeUndefined()
+  })
+  test('memory belongs to the saved review, independently of the realtime session and prep', async () => {
+    const f = await fixture()
+    const sessions = new BunInterviewSessionRepository(f.path); sessions.initialize(); cleanups.push(() => sessions.close())
+    const vectors = new BunKnowledgeVectorRepository(f.path); vectors.initialize(); cleanups.push(() => vectors.close())
+    const { review_session_id: reviewId } = await f.service.review(context, 'live')
+    const input = f.reviews.get(reviewId)!
+    await sessions.create({ sessionId: input.sessionId, userId: 'user-a', mode: 'copilot', meta: input.meta })
+    for (const sessionId of [reviewId, 'live', 'prep']) {
+      await vectors.replaceSessionMemories({ userId: 'user-a', sessionId, entries: [
+        { chunkType: 'session_summary', sessionId, content: 'review', embedding: Float32Array.of(1), createdAt: at },
+      ] })
+    }
+    await f.service.delete(context, 'live')
+    expect(await vectors.listSessionMemoryChunks('user-a')).toMatchObject([{ sessionId: reviewId }])
+    expect(await vectors.listProfileMemories({ userId: 'user-a' })).toMatchObject([{ sessionId: reviewId }])
+    expect(await sessions.delete(reviewId, 'user-a')).toBeTrue()
+    expect(await vectors.listSessionMemoryChunks('user-a')).toEqual([])
   })
   test('adds missing columns on legacy SQLite tables and initializes repeatedly', async () => {
     const f = await fixture(); const sqlite = new Database(f.path)

@@ -46,6 +46,7 @@ export class AiService implements TextGenerationUseCases {
       model: config.model,
       promptTokens: result.promptTokens,
       completionTokens: result.completionTokens,
+      cachedTokens: result.cachedTokens,
     })
     return result.text
   }
@@ -61,7 +62,13 @@ export class AiService implements TextGenerationUseCases {
     // 但至少不会像以前那样整条流式路径全部不计量
     let usage = { promptTokens: 0, completionTokens: 0, cachedTokens: 0 }
     try {
-      yield* this.chats.create(config).stream(messages, context.signal, { ...options, onUsage: (value) => { usage = value } })
+      yield* this.chats.create(config).stream(messages, context.signal, {
+        ...options,
+        onUsage: (value) => {
+          usage = value
+          options?.onUsage?.(value)
+        },
+      })
     } finally {
       await this.quota.record({ userId: context.userId, source: config.source, model: config.model, ...usage })
     }

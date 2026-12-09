@@ -25,6 +25,8 @@ export type ProfileMemoryEntry = {
 export type ProfileMemorySearchResult = Omit<ProfileMemoryEntry, 'embedding' | 'metadata'> & { score: number }
 
 export interface ProfileVectorMemoryPort {
+  hasSessionMemorySource?(userId: string, sessionId: string): Promise<boolean>
+  hasSearchableMemories?(userId: string): Promise<boolean>
   appendProfileMemories(input: { userId: string; entries: readonly ProfileMemoryEntry[] }): Promise<void>
   replaceSessionMemories(input: { userId: string; sessionId: string; entries: readonly ProfileMemoryEntry[] }): Promise<void>
   listProfileMemories(input: { userId: string; chunkTypes?: readonly ProfileMemoryEntry['chunkType'][]; topic?: string }): Promise<ProfileMemoryEntry[]>

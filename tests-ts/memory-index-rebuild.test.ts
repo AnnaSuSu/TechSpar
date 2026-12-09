@@ -9,7 +9,7 @@ import {
   type RequestContext, type UserRepository,
 } from '@techspar/core'
 import { IndexRebuildEventSchema } from '@techspar/contracts/events'
-import { BunKnowledgeVectorRepository, BunPersonalAgentRepository } from '@techspar/db'
+import { BunInterviewSessionRepository, BunKnowledgeVectorRepository, BunPersonalAgentRepository } from '@techspar/db'
 import { FileCandidateProfileRepository, FilePersonalDocumentStore, FileProviderSettingsRepository } from '@techspar/platform'
 import { boundaryApp, jsonHeaders, unavailable } from './contracts/test-app.ts'
 
@@ -26,10 +26,11 @@ function session(sessionId: string, userId = 'user-a'): InterviewSession {
 type MemoryRow = { id: number; chunk_type: string; content: string; topic: string | null; session_id: string | null; metadata: string; embedding: Uint8Array; user_id: string; created_at: string }
 async function fixture() {
   const root = await mkdtemp(join(tmpdir(), 'techspar-memory-index-')); const path = join(root, 'test.db')
+  const sessions = new BunInterviewSessionRepository(path); sessions.initialize()
   const vectors = new BunKnowledgeVectorRepository(path); vectors.initialize()
   const documents = new BunPersonalAgentRepository(path); documents.initialize()
   const sqlite = new Database(path)
-  cleanups.push(async () => { sqlite.close(); vectors.close(); documents.close(); await rm(root, { recursive: true, force: true }) })
+  cleanups.push(async () => { sqlite.close(); vectors.close(); sessions.close(); documents.close(); await rm(root, { recursive: true, force: true }) })
   const repository = new FileCandidateProfileRepository(root)
   const settingsRepository = new FileProviderSettingsRepository(root)
   let dimensions = 2; let failure = ''; let llmCalls = 0
@@ -49,7 +50,7 @@ async function fixture() {
     async signature() { return 'synthetic' }, reset() {},
   }
   const knowledge = { async loadTopics() { return {} }, async listCore() { return [] } } as unknown as KnowledgeStore
-  const profile = new ProfileService({ repository, vectors, embeddings, knowledgeStore: knowledge, sessions: unavailable as never, tasks: unavailable as never, resume: unavailable as never,
+  const profile = new ProfileService({ repository, vectors, embeddings, knowledgeStore: knowledge, sessions, tasks: unavailable as never, resume: unavailable as never,
     ai: { async complete() { llmCalls++; return JSON.stringify(extraction) }, async *stream() {} },
   })
   const index = new KnowledgeIndexService(knowledge, vectors, embeddings)
@@ -65,7 +66,8 @@ async function fixture() {
     const events = (await response.text()).trim().split('\n\n').map(frame => IndexRebuildEventSchema.parse(JSON.parse(frame.slice(6))))
     return events
   }
-  async function seed(userId = 'user-a', sessionId = 'session-1') {
+  async function seed(userId = 'user-a', sessionId = userId === 'user-a' ? 'session-1' : 'session-b') {
+    await sessions.create({ userId, sessionId, mode: 'topic_drill', topic: 'python' })
     await profile.afterReview({ userId, session: session(sessionId, userId) })
   }
   async function changeModel() {
@@ -73,7 +75,7 @@ async function fixture() {
     value.embedding = { ...value.embedding, backend: 'api', api_base: 'https://embedding.example.test/v1', api_key: 'synthetic', api_model: 'model-b' }
     return settings.update(context(), value)
   }
-  return { root, sqlite, vectors, documents, repository, profile, index, personal, operations, settings, app, rows, rebuild, seed, changeModel,
+  return { root, sqlite, sessions, vectors, documents, repository, profile, index, personal, operations, settings, app, rows, rebuild, seed, changeModel,
     dimensions(value: number) { dimensions = value }, fail(value: string) { failure = value }, beforeEmbed(callback: () => Promise<void>) { beforeEmbed = callback }, calls: () => llmCalls }
 }
 function immutable(row: MemoryRow) {
@@ -121,13 +123,75 @@ for (const dimensions of [2, 3]) test(`model switch retains source text and supp
   expect(f.calls()).toBe(3)
 })
 
+test('session deletion rolls back on cleanup failure, then removes only the owned review and blocks late projections', async () => {
+  const f = await fixture(); await f.seed(); await f.seed('user-a', 'other'); await f.seed('user-b')
+  const before = f.rows()
+  const entries = await f.vectors.listProfileMemories({ userId: 'user-a' })
+  const projection = { userId: 'user-a', sessionId: 'session-1', entries: entries.filter(row => row.sessionId === 'session-1') }
+  expect(projection.entries).toHaveLength(2)
+  f.sqlite.exec(`INSERT INTO memory_vectors (user_id, session_id, chunk_type, content, topic, embedding)
+    VALUES ('user-a', 'session-1', 'personal_document_chunk', 'doc', NULL, X'0000803F'),
+           ('user-a', 'session-1', 'topic_chunk', 'topic', 'python', X'0000803F'),
+           ('user-b', 'session-1', 'insight', 'mismatched owner', 'python', X'0000803F')`)
+  const other = f.rows('user-b')
+  expect(await f.sessions.delete('session-1', 'user-b')).toBeFalse()
+  expect(await f.vectors.hasSessionMemorySource('user-b', 'session-1')).toBeFalse()
+  await f.vectors.replaceSessionMemories({ ...projection, userId: 'user-b' })
+  expect(f.rows('user-b')).toEqual(other)
+  for (const topic of [undefined, 'python']) {
+    expect((await f.vectors.listProfileMemories({ userId: 'user-b', topic })).map(row => row.sessionId)).toEqual(['session-b', 'session-b'])
+  }
+  f.sqlite.exec("CREATE TRIGGER reject_cleanup BEFORE DELETE ON memory_vectors WHEN OLD.chunk_type = 'insight' BEGIN SELECT RAISE(ABORT, 'cannot clean'); END")
+  await expect(f.sessions.delete('session-1', 'user-a')).rejects.toThrow('cannot clean')
+  expect(await f.vectors.hasSessionMemorySource('user-a', 'session-1')).toBeTrue()
+  expect(f.rows()).toEqual(before)
+  f.sqlite.exec('DROP TRIGGER reject_cleanup')
+  expect(await f.sessions.delete('session-1', 'user-a')).toBeTrue()
+  expect(await f.vectors.hasSessionMemorySource('user-a', 'session-1')).toBeFalse()
+  await f.vectors.replaceSessionMemories(projection)
+  expect(f.rows()).toEqual(before.filter(row => row.session_id !== 'session-1'))
+  expect(f.rows('user-b')).toEqual(other)
+  expect(f.sqlite.query("SELECT content FROM memory_vectors WHERE user_id = 'user-a' AND session_id = 'session-1' ORDER BY id").all())
+    .toEqual([{ content: 'doc' }, { content: 'topic' }])
+})
+
+test('recall validates source ownership after rebuild and uses only the UTC session date', async () => {
+  const f = await fixture(); await f.seed()
+  f.sqlite.exec(`UPDATE sessions SET created_at = '2026-03-04 15:00:00';
+    UPDATE memory_vectors SET created_at = '2026-10-10T08:00:00+08:00';
+    INSERT INTO memory_vectors (user_id, session_id, chunk_type, content, topic, embedding)
+      VALUES ('user-a', 'deleted', 'insight', 'orphan', 'python', X'0000803F')`)
+  await f.rebuild()
+  const dates = async (topic?: string) => (await f.vectors.listProfileMemories({ userId: 'user-a', topic })).map(row => row.createdAt)
+  expect(f.rows()).toHaveLength(3)
+  expect(await dates('python')).toEqual(['2026-03-04T15:00:00.000Z', '2026-03-04T15:00:00.000Z'])
+  expect(await dates('other')).toEqual([])
+  for (const date of ['2026-02-30', '1970-01-01T00:00:00Z', '', null]) {
+    f.sqlite.query('UPDATE sessions SET created_at = ?').run(date)
+    expect(await dates()).toEqual(['', ''])
+  }
+})
+
+test('S-12: a newly projected legacy session with no date gets neither a date label nor a recency boost', async () => {
+  const f = await fixture()
+  await f.sessions.create({ userId: 'user-a', sessionId: 'legacy', mode: 'topic_drill', topic: 'python' })
+  f.sqlite.exec("UPDATE sessions SET created_at = NULL, updated_at = '2020-01-01'")
+  await f.profile.afterReview({ userId: 'user-a', session: session('legacy') })
+  expect(Date.parse(f.rows()[0]!.created_at)).toBeGreaterThan(0)
+  const [hit] = await f.profile.semanticHistory('user-a', 'python')
+  expect(hit).toMatchObject({ sessionId: 'legacy', createdAt: '' })
+  expect(hit!.score).toBeCloseTo(0.7)
+  expect(await f.profile.summary('user-a', 'python')).toContain('[python] GIL needs practice')
+})
+
 test('manual rebuild without a model change retains memory row identity and handles legacy rows without session IDs', async () => {
   const f = await fixture(); await f.seed()
   f.sqlite.query("UPDATE memory_vectors SET session_id = NULL WHERE chunk_type = 'insight'").run()
   const before = f.rows()
   await f.rebuild()
   expect(f.rows().map(immutable)).toEqual(before.map(immutable))
-  expect((await f.profile.semanticHistory('user-a', 'python')).length).toBeGreaterThan(0)
+  expect(await f.vectors.listProfileMemories({ userId: 'user-a' })).toMatchObject([{ chunkType: 'session_summary', sessionId: 'session-1' }])
+  expect(await f.profile.semanticHistory('user-a', 'python')).toMatchObject([{ chunkType: 'session_summary', sessionId: 'session-1' }])
 })
 
 for (const failure of ['outage', 'partial', 'nan', 'dimension', 'empty']) test(`failed ${failure} rebuild retains memory for retry`, async () => {
@@ -241,7 +305,7 @@ test('rebuild removes legacy weak_point vectors during cleanup without rewriting
   const f = await fixture(); await f.seed(); await f.seed('user-b')
   const createdAt = '2026-01-01T00:00:00.000Z'
   await f.vectors.appendProfileMemories({ userId: 'user-a', entries: [{ chunkType: 'weak_point', content: 'legacy user-a weak point', topic: 'python', sessionId: 'session-1', embedding: Float32Array.from([1, 0]), createdAt }] })
-  await f.vectors.appendProfileMemories({ userId: 'user-b', entries: [{ chunkType: 'weak_point', content: 'legacy user-b weak point', topic: 'python', sessionId: 'session-1', embedding: Float32Array.from([1, 0]), createdAt }] })
+  await f.vectors.appendProfileMemories({ userId: 'user-b', entries: [{ chunkType: 'weak_point', content: 'legacy user-b weak point', topic: 'python', sessionId: 'session-b', embedding: Float32Array.from([1, 0]), createdAt }] })
   const events = await f.rebuild()
   expect(events.at(-1)).toMatchObject({ done: true, rebuilt: { session_memories: true, weak_points: true } })
   expect(await f.vectors.listProfileMemories({ userId: 'user-a', chunkTypes: ['weak_point'] })).toEqual([])
