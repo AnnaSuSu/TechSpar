@@ -178,8 +178,8 @@ export default function TopicDrill() {
       >
         <div className="flex items-center justify-between gap-4 rounded-2xl border border-border/80 bg-card/95 p-2.5 pl-4 shadow-2xl backdrop-blur-xl md:pl-5">
           <div className="min-w-0">
-            <div className="text-[10px] font-semibold uppercase tracking-[0.16em] text-dim">本次训练领域</div>
-            <div className="mt-1 truncate text-sm font-semibold text-text">{selectedName || "正在准备"}</div>
+            <div className="text-xs font-medium text-dim">本次训练领域</div>
+            <div className="mt-0.5 truncate text-sm font-semibold text-text">{selectedName || "正在准备"}</div>
           </div>
           <Button
             variant="gradient"

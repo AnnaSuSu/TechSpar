@@ -173,10 +173,10 @@ export default function ResumeInterview({ embedded = false }: ResumeInterviewPro
               </div>
 
               {pageLoading ? (
-                <Skeleton className="h-[104px] w-full rounded-2xl" />
+                <Skeleton className="h-[104px] w-full rounded-xl" />
               ) : resumeFile ? (
                 <label className={cn(
-                  "flex cursor-pointer items-center gap-3.5 rounded-2xl border p-4 transition-all",
+                  "flex cursor-pointer items-center gap-3.5 rounded-xl border p-4 transition-all",
                   resumeSelected
                     ? "border-primary/35 bg-primary/8 shadow-sm shadow-primary/5"
                     : "border-border/80 bg-background/45 hover:border-primary/25"
@@ -199,7 +199,7 @@ export default function ResumeInterview({ embedded = false }: ResumeInterviewPro
                   <CheckCircle2 size={18} className={resumeSelected ? "text-primary" : "text-dim/40"} />
                 </label>
               ) : (
-                <div className="flex flex-col gap-4 rounded-2xl border border-dashed border-border/80 bg-background/35 p-5 sm:flex-row sm:items-center sm:justify-between">
+                <div className="flex flex-col gap-4 rounded-xl border border-dashed border-border/80 bg-background/35 p-5 sm:flex-row sm:items-center sm:justify-between">
                   <div>
                     <div className="text-sm font-semibold text-text">还没有面试简历</div>
                     <div className="mt-1 text-[12px] leading-5 text-dim">上传一份 PDF，返回后会自动选中。</div>
@@ -253,20 +253,17 @@ export default function ResumeInterview({ embedded = false }: ResumeInterviewPro
                 onChange={(event) => setJobDescription(event.target.value)}
                 maxLength={12000}
                 placeholder="粘贴完整 JD，包括岗位职责、任职要求、业务背景和加分项。"
-                className="min-h-[220px] resize-y rounded-2xl bg-background/55 px-4 py-3.5 leading-6"
+                className="min-h-[220px] resize-y rounded-xl bg-background/55 px-4 py-3.5 leading-6"
               />
             </section>
           </CardContent>
         </Card>
 
         <aside className="xl:sticky xl:top-6 xl:self-start">
-          <Card className="overflow-hidden border-primary/20 bg-[radial-gradient(circle_at_top_left,rgba(245,158,11,0.11),transparent_38%),linear-gradient(180deg,rgba(255,255,255,0.98),rgba(248,248,248,0.94))] shadow-sm dark:bg-[radial-gradient(circle_at_top_left,rgba(245,158,11,0.12),transparent_38%),linear-gradient(180deg,rgba(24,24,27,0.98),rgba(20,20,22,0.96))]">
+          <Card className="border-border bg-card">
             <CardContent className="p-5">
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <div className="text-[11px] font-semibold uppercase tracking-[0.16em] text-dim/70">实时模拟</div>
-                  <h2 className="mt-1 text-lg font-semibold text-text">本轮面试流程</h2>
-                </div>
+              <div className="flex items-center justify-between gap-3">
+                <h2 className="text-lg font-semibold text-text">本轮面试流程</h2>
                 <Badge variant={ready ? "success" : "secondary"} className="rounded-full">
                   {ready ? "可以开始" : "待完善"}
                 </Badge>
@@ -335,10 +332,10 @@ export default function ResumeInterview({ embedded = false }: ResumeInterviewPro
           <div className="mt-4">
             {historyLoading ? (
               <div className="grid gap-3 lg:grid-cols-3">
-                {[1, 2, 3].map((item) => <Skeleton key={item} className="h-[92px] rounded-2xl" />)}
+                {[1, 2, 3].map((item) => <Skeleton key={item} className="h-[92px] rounded-xl" />)}
               </div>
             ) : history.length === 0 ? (
-              <div className="flex min-h-[112px] flex-col items-center justify-center rounded-2xl border border-dashed border-border/70 bg-background/25 px-5 text-center">
+              <div className="flex min-h-[112px] flex-col items-center justify-center rounded-xl border border-dashed border-border/70 bg-background/25 px-5 text-center">
                 <MessageCircle size={20} className="text-dim/60" />
                 <div className="mt-2 text-sm font-medium text-text">完成第一轮面试后，复盘会显示在这里</div>
               </div>
@@ -357,7 +354,7 @@ export default function ResumeInterview({ embedded = false }: ResumeInterviewPro
                     <button
                       key={session.session_id}
                       type="button"
-                      className="group flex items-center gap-3 rounded-2xl border border-border/70 bg-background/35 p-3.5 text-left transition-all hover:border-primary/30 hover:bg-card"
+                      className="group flex items-center gap-3 rounded-xl border border-border/70 bg-background/35 p-3.5 text-left transition-all hover:border-primary/30 hover:bg-card"
                       onClick={() => navigate(reviewed ? `/review/${session.session_id}` : `/interview/${session.session_id}`)}
                     >
                       <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-border/60 bg-card text-dim transition-colors group-hover:text-primary">

@@ -91,10 +91,8 @@ export default function Login() {
   }
 
   return (
-    <div className="min-h-screen bg-bg flex items-center justify-center px-4 relative">
-      <div className="absolute top-0 left-1/2 -translate-x-1/2 w-[500px] h-[300px] bg-gradient-to-b from-primary/8 to-transparent rounded-full blur-[80px] pointer-events-none" />
-
-      <div className="w-full max-w-sm relative z-10">
+    <div className="min-h-screen bg-bg flex items-center justify-center px-4">
+      <div className="w-full max-w-sm">
         <button
           onClick={() => navigate("/")}
           className="flex items-center gap-1.5 text-sm text-dim hover:text-text transition-colors mb-8 cursor-pointer"
@@ -103,9 +101,8 @@ export default function Login() {
           返回首页
         </button>
 
-        <Card className="relative overflow-hidden">
-          <div className="absolute top-0 right-0 w-32 h-32 bg-gradient-to-bl from-primary/10 to-transparent rounded-bl-full pointer-events-none" />
-          <CardHeader className="relative">
+        <Card>
+          <CardHeader>
             <div className="flex items-center gap-3 mb-1">
               <Logo className="w-10 h-10 rounded-xl drop-shadow-sm" />
               <div>
@@ -116,7 +113,7 @@ export default function Login() {
               </div>
             </div>
           </CardHeader>
-          <CardContent className="relative">
+          <CardContent>
             <form onSubmit={handleSubmit} className="space-y-4">
               {isRegister && (
                 <div className="space-y-1.5">

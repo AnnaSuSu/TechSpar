@@ -1,5 +1,5 @@
 import { useRef, type KeyboardEvent } from "react";
-import { ArrowRight, BriefcaseBusiness, FileText, MessageCircle, Sparkles } from "lucide-react";
+import { ArrowRight, BriefcaseBusiness, FileText, MessageCircle } from "lucide-react";
 import { Link, useSearchParams } from "react-router-dom";
 import { cn } from "@/lib/utils";
 import PageContainer from "@/components/PageContainer";
@@ -59,7 +59,6 @@ export default function MockInterview() {
       <PageContainer size="default" className="pb-0">
         <PageHeader
           icon={<FileText size={21} />}
-          eyebrow="面试工作台"
           title="面试训练"
           description="准备本次面试资料，选择更适合当前目标的训练方式。"
         />
@@ -110,13 +109,10 @@ export default function MockInterview() {
         </div>
 
         <div className="mt-2.5 flex flex-col gap-2 rounded-xl px-2 py-1.5 text-[13px] leading-5 text-dim sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex items-start gap-2">
-            <Sparkles size={14} className="mt-0.5 shrink-0 text-primary" />
-            <span><span className="font-medium text-text">{selected.requirement}</span>：{selected.description}</span>
-          </div>
+          <span><span className="font-medium text-text">{selected.requirement}</span>：{selected.description}</span>
           <Link
             to="/topic-drill"
-            className="group flex shrink-0 items-center gap-1.5 pl-5 text-[12px] font-medium text-dim transition-colors hover:text-primary sm:pl-0"
+            className="group flex shrink-0 items-center gap-1.5 text-[12px] font-medium text-dim transition-colors hover:text-primary"
           >
             想按技术领域练习？前往专项训练
             <ArrowRight size={13} className="transition-transform group-hover:translate-x-0.5" />

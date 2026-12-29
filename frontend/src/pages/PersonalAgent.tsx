@@ -467,7 +467,7 @@ export default function PersonalAgent() {
             <Button variant="outline" className="mb-3 w-full" onClick={newConversation}>
               <Plus size={16} /> 新对话
             </Button>
-            <div className="mb-2 px-1 text-[11px] font-semibold uppercase tracking-[0.16em] text-dim">
+            <div className="mb-2 px-1 text-xs font-medium text-dim">
               最近对话
             </div>
             <div className="min-h-0 space-y-1 overflow-y-auto">

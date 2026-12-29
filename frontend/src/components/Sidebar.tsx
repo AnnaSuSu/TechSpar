@@ -103,31 +103,18 @@ export default function Sidebar() {
           }}
           aria-current={active ? "page" : undefined}
           className={cn(
-            "flex items-center gap-2.5 w-full py-2 rounded-lg text-[13px] transition-all duration-200 text-left group relative overflow-hidden",
+            "flex items-center gap-2.5 w-full py-2 rounded-lg text-[13px] transition-colors duration-200 text-left group relative",
             active
               ? "bg-primary/12 text-primary font-medium"
               : "text-dim hover:text-text hover:bg-hover",
             isCollapsed ? "justify-center px-0" : "px-3",
           )}
         >
-          {!active && (
-            <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-primary/0 via-primary/5 to-transparent opacity-0 transition-opacity duration-300 group-hover:opacity-100" />
-          )}
           {active && (
-            <div className="absolute left-0 top-1/2 h-5 w-[3px] -translate-y-1/2 rounded-r-full bg-primary drop-shadow-[0_0_4px_currentColor]" />
+            <div className="absolute left-0 top-1/2 h-5 w-[3px] -translate-y-1/2 rounded-r-full bg-primary" />
           )}
-          <Icon
-            size={18}
-            className={cn(
-              "shrink-0 relative z-10 transition-transform duration-200",
-              active ? "text-primary" : "text-dim group-hover:text-primary group-hover:scale-110",
-            )}
-          />
-          {!isCollapsed && (
-            <span className="truncate relative z-10 transition-transform duration-200 group-hover:translate-x-0.5">
-              {label}
-            </span>
-          )}
+          <Icon size={18} className="shrink-0 transition-colors duration-200 group-hover:text-primary" />
+          {!isCollapsed && <span className="truncate">{label}</span>}
         </button>
       );
 
@@ -189,7 +176,7 @@ export default function Sidebar() {
             {NAV_GROUPS.map((group, groupIndex) => (
               <div key={group.label} className="space-y-0.5">
                 {!isCollapsed ? (
-                  <div className="px-3 pb-1 text-[10px] font-semibold uppercase tracking-[0.14em] text-dim/60">
+                  <div className="px-3 pb-1 text-[11px] font-medium text-dim/65">
                     {group.label}
                   </div>
                 ) : (

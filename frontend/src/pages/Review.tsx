@@ -1,6 +1,6 @@
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { useEffect, useRef, useState } from "react";
-import { BookOpen, BriefcaseBusiness, RotateCcw, Sparkles } from "lucide-react";
+import { BookOpen, BriefcaseBusiness, RotateCcw, Target } from "lucide-react";
 import { toast } from "sonner";
 import { JobPrepInputConflict, startInterview, startJobPrep } from "@/api/sessions";
 import ErrorState from "@/components/ErrorState";
@@ -86,8 +86,8 @@ function ReviewContent({ data, sessionId }: { data: ReviewPayload; sessionId: st
       <PageHeader
         className="mb-8 animate-fade-in"
         title={title}
-        description={`Session: ${sessionId}`}
-        icon={isRecording ? <BookOpen size={18} /> : isJobPrep ? <BriefcaseBusiness size={18} /> : showDrill ? <Sparkles size={18} /> : undefined}
+        description={[meta?.company, meta?.position, topic].filter(Boolean).join(" · ") || undefined}
+        icon={isRecording ? <BookOpen size={18} /> : isJobPrep ? <BriefcaseBusiness size={18} /> : showDrill ? <Target size={18} /> : undefined}
       />
       <div className="stagger-children">
         {isRecording && !showDrill ? (
@@ -121,7 +121,7 @@ function ReviewContent({ data, sessionId }: { data: ReviewPayload; sessionId: st
             {restarting ? "正在生成题目..." : "再次练习"}
           </Button>
         )}
-        <Button variant="outline" onClick={() => navigate("/")}>返回首页</Button>
+        <Button variant="outline" onClick={() => navigate("/history")}>返回历史记录</Button>
       </div>
     </PageContainer>
   );

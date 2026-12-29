@@ -181,7 +181,7 @@ export default function BatchInterviewView({ session }: { session: InterviewSess
                 </div>
                 {isJobPrep && currentQ.intent && (
                   <div className="mt-4 rounded-xl bg-blue-500/8 border border-blue-500/15 px-4 py-3 text-sm leading-relaxed text-dim">
-                    <span className="text-blue-300 font-medium">面试官在看什么：</span> {currentQ.intent}
+                    <span className="text-blue-600 dark:text-blue-400 font-medium">面试官在看什么：</span> {currentQ.intent}
                   </div>
                 )}
               </CardContent>
@@ -251,7 +251,7 @@ export default function BatchInterviewView({ session }: { session: InterviewSess
                 <Button variant="ghost" size="sm" onClick={handleSkip}>
                   跳过
                 </Button>
-                <Button variant="gradient" className="px-7 py-3.5 text-[15px]" disabled={!drillInput.trim()} onClick={handleDrillSubmit}>
+                <Button variant="gradient" className="h-10 px-6" disabled={!drillInput.trim()} onClick={handleDrillSubmit}>
                   {currentIndex < totalQ - 1 ? "下一题" : "完成"}
                 </Button>
               </div>

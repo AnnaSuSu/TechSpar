@@ -58,7 +58,7 @@ export default function PageHeader({
           )}
           <div className="min-w-0 flex-1">
             {eyebrow && (
-              <div className="text-[11px] font-semibold uppercase tracking-[0.18em] text-dim/75">
+              <div className="text-xs font-medium text-dim/80">
                 {eyebrow}
               </div>
             )}

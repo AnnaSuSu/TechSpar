@@ -125,8 +125,8 @@ export default function Onboarding() {
     }
   }
 
-  const labelClass = "text-[11px] font-semibold uppercase tracking-[0.18em] text-dim/80";
-  const inputClass = "h-12 rounded-2xl bg-card/90";
+  const labelClass = "text-xs font-medium text-dim";
+  const inputClass = "h-11 rounded-xl bg-background/60";
 
   const steps = [
     { n: 1, label: "LLM", icon: Server },
@@ -134,10 +134,8 @@ export default function Onboarding() {
   ];
 
   return (
-    <div className="min-h-screen bg-bg flex items-center justify-center px-4 py-10 relative">
-      <div className="absolute top-0 left-1/2 -translate-x-1/2 w-[500px] h-[300px] bg-gradient-to-b from-primary/8 to-transparent rounded-full blur-[80px] pointer-events-none" />
-
-      <div className="w-full max-w-lg relative z-10">
+    <div className="min-h-screen bg-bg flex items-center justify-center px-4 py-10">
+      <div className="w-full max-w-lg">
         <div className="flex items-center gap-3 mb-6">
           <Logo className="w-10 h-10 rounded-xl drop-shadow-sm" />
           <div>
@@ -192,7 +190,7 @@ export default function Onboarding() {
                 </div>
                 <div className="space-y-2">
                   <Label className={labelClass}>API 兼容模式</Label>
-                  <label className="flex items-center justify-between gap-3 rounded-2xl border border-border/80 bg-background/75 px-3 py-2.5 text-sm">
+                  <label className="flex items-center justify-between gap-3 rounded-xl border border-border/80 bg-background/75 px-3 py-2.5 text-sm">
                     <span className="shrink-0 text-dim">请求配置</span>
                     <select
                       className="min-w-0 flex-1 bg-transparent text-right text-text outline-none"

@@ -11,7 +11,7 @@ import { MODE_META } from "./meta";
 export function CollapsibleSection({ title, caption, defaultOpen = false, children, badge }) {
   const [open, setOpen] = useState(defaultOpen);
   return (
-    <div className="rounded-2xl border border-dashed border-border/60 bg-black/[0.02] dark:bg-white/[0.02]">
+    <div className="rounded-xl border border-dashed border-border/60 bg-black/[0.02] dark:bg-white/[0.02]">
       <button
         type="button"
         onClick={() => setOpen(!open)}
@@ -52,13 +52,12 @@ function BehaviorSignalRow({ signal }) {
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0 flex-1">
           <div className="text-sm font-medium leading-6">
-            {signal.description || signal.id}
+            {signal.description || "暂无特征描述"}
           </div>
           <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-dim">
             {polarityBadge}
             <span>出现 {signal.times_seen || 1} 次</span>
             {signal.last_seen && <span>· 最近 {formatShortDate(signal.last_seen)}</span>}
-            <span className="font-mono opacity-60">{signal.id}</span>
           </div>
         </div>
         {examples.length > 0 && (
@@ -230,7 +229,7 @@ export function TopicPriorityCard({ item, onSelect, label }) {
     <button
       type="button"
       onClick={() => onSelect(item.topic)}
-      className="group w-full rounded-xl border border-primary/15 bg-[linear-gradient(180deg,rgba(245,158,11,0.04),transparent)] px-3.5 py-3 text-left transition-colors hover:border-primary/35 hover:bg-primary/[0.04] dark:bg-[linear-gradient(180deg,rgba(245,158,11,0.06),transparent)]"
+      className="group w-full rounded-xl border border-border/80 bg-card px-3.5 py-3 text-left transition-colors hover:border-primary/35 hover:bg-hover/40"
     >
       <div className="flex items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-2">
@@ -281,7 +280,7 @@ export function CrossBlockerList({ items }) {
       {items.length > 0 ? items.map((item, index) => (
         <div
           key={`${item.point}-${index}`}
-          className="rounded-2xl border border-border/80 bg-black/[0.02] p-4 dark:bg-white/[0.02]"
+          className="rounded-xl border border-border/80 bg-black/[0.02] p-4 dark:bg-white/[0.02]"
         >
           <div className="flex items-start justify-between gap-3">
             <div className="flex-1">
@@ -292,7 +291,7 @@ export function CrossBlockerList({ items }) {
           </div>
         </div>
       )) : (
-        <div className="rounded-2xl border border-dashed border-border/80 px-4 py-8 text-sm text-dim">
+        <div className="rounded-xl border border-dashed border-border/80 px-4 py-8 text-sm text-dim">
           目前没有明显的跨领域阻塞项。
         </div>
       )}
@@ -320,9 +319,9 @@ export function PerformanceDimCard({ dim }) {
         {positive.length > 0 && <Badge variant="success">+{positive.length}</Badge>}
         {improved.length > 0 && <Badge variant="outline">改善 {improved.length}</Badge>}
       </div>
-      {featured && (
+      {featured?.description && (
         <div className="mt-2.5 text-xs leading-5 text-dim line-clamp-2">
-          {featured.description || featured.id}
+          {featured.description}
         </div>
       )}
     </div>

@@ -7,7 +7,6 @@ import {
   ChevronRight,
   Clock3,
   FileText,
-  Sparkles,
   Target,
   TrendingUp,
   User,
@@ -112,12 +111,12 @@ export default function Profile() {
       <PageContainer size="wide" className="space-y-4">
         <Skeleton className="h-8 w-32" />
         <Skeleton className="h-5 w-72" />
-        <Skeleton className="h-[220px] w-full rounded-[28px]" />
+        <Skeleton className="h-[220px] w-full rounded-xl" />
         <div className="grid gap-4 xl:grid-cols-[minmax(0,1.25fr)_minmax(340px,0.75fr)]">
-          <Skeleton className="h-[280px] rounded-[24px]" />
-          <Skeleton className="h-[280px] rounded-[24px]" />
+          <Skeleton className="h-[280px] rounded-xl" />
+          <Skeleton className="h-[280px] rounded-xl" />
         </div>
-        <Skeleton className="h-[260px] rounded-[24px]" />
+        <Skeleton className="h-[260px] rounded-xl" />
       </PageContainer>
     );
   }
@@ -159,15 +158,15 @@ export default function Profile() {
     return (
       <PageContainer size="wide">
         <PageHeader icon={<User size={21} />} title="我的画像" />
-        <Card className="mt-5 overflow-hidden border-primary/20 bg-[linear-gradient(135deg,rgba(245,158,11,0.12),rgba(20,184,166,0.08))] dark:bg-[linear-gradient(135deg,rgba(245,158,11,0.16),rgba(8,145,178,0.12))]">
+        <Card className="mt-5 border-border bg-card">
           <CardContent className="p-8 md:p-10">
             <div className="max-w-2xl">
               <Badge className="mb-4 bg-primary/12 text-primary">还没有训练数据</Badge>
               <div className="text-2xl font-semibold leading-tight md:text-4xl">
-                先积累几轮回答，再让页面开始提炼真正的重点。
+                完成第一场训练后，能力画像会自动生成
               </div>
               <div className="mt-4 text-sm leading-7 text-dim md:text-base">
-                开始面试后，系统会逐步把你的弱项、强项、答题模式和领域变化沉淀下来。等第一批数据形成，页面会自动切到驾驶舱视图。
+                系统会持续记录你在各领域的掌握度、薄弱点和表达习惯，用于安排下一轮练习。
               </div>
             </div>
 
@@ -180,7 +179,7 @@ export default function Profile() {
                   key={path}
                   type="button"
                   onClick={() => navigate(path)}
-                  className="group relative flex flex-col gap-3 rounded-2xl border border-border/80 bg-card/70 p-4 text-left transition-all duration-300 hover:-translate-y-0.5 hover:border-primary/40 hover:bg-card hover:shadow-lg hover:shadow-primary/5"
+                  className="group flex flex-col gap-3 rounded-xl border border-border/80 bg-card p-4 text-left transition-colors hover:border-primary/35 hover:bg-hover/40"
                 >
                   <div className="flex items-center justify-between">
                     <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-border/80 bg-background text-dim transition-colors duration-300 group-hover:border-primary/30 group-hover:bg-primary/10 group-hover:text-primary">
@@ -271,10 +270,10 @@ export default function Profile() {
       />
 
       {visitDelta && (
-        <Card className="mt-5 animate-fade-in-up [animation-delay:0.02s] border-primary/25 bg-[linear-gradient(135deg,rgba(245,158,11,0.05),transparent)]">
+        <Card className="mt-5 animate-fade-in-up [animation-delay:0.02s] border-primary/25 bg-card">
           <CardContent className="p-4 md:p-5">
             <div className="flex items-center gap-2 text-sm font-semibold">
-              <Sparkles size={16} className="text-primary" />
+              <TrendingUp size={16} className="text-primary" />
               自上次访问（{formatShortDate(visitDelta.since)}）的变化
             </div>
 
@@ -312,7 +311,7 @@ export default function Profile() {
               <div className="mt-3 space-y-1.5">
                 {visitDelta.newPatterns.map((pattern) => (
                   <div key={pattern.point} className="flex items-start gap-2 rounded-xl border border-primary/25 bg-primary/5 px-3 py-2 text-sm leading-6">
-                    <span className="shrink-0 text-primary">✦</span>
+                    <span className="mt-2.5 h-1.5 w-1.5 shrink-0 rounded-full bg-primary" />
                     <span>
                       系统发现了一条关于你的新规律：{pattern.point}
                       <span className="ml-1 text-xs text-dim">（可在下方知识证据区确认准不准）</span>
@@ -326,7 +325,7 @@ export default function Profile() {
       )}
 
       {dueReviews.length > 0 && (
-        <Card className="mt-5 animate-fade-in-up [animation-delay:0.03s] border-primary/25 bg-[linear-gradient(135deg,rgba(245,158,11,0.06),transparent)]">
+        <Card className="mt-5 animate-fade-in-up [animation-delay:0.03s] border-primary/25 bg-card">
           <CardContent className="p-4 md:p-5">
             <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
               <div className="flex items-center gap-2 text-sm font-semibold">
@@ -422,7 +421,7 @@ export default function Profile() {
 
           {!hasScores && (
             <div className="mt-5 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-xl border border-primary/20 bg-primary/[0.05] px-4 py-3 text-sm leading-6">
-              <Sparkles size={15} className="shrink-0 text-primary" />
+              <Clock3 size={15} className="shrink-0 text-primary" />
               <span>还没有可评分的回答——完成一轮完整问答后，评分、趋势和下面的画像会开始生长。</span>
             </div>
           )}
@@ -460,7 +459,7 @@ export default function Profile() {
                   label="主推荐"
                 />
               ) : (
-                <div className="rounded-[24px] border border-dashed border-border/80 px-5 py-8 text-sm text-dim">
+                <div className="rounded-xl border border-dashed border-border/80 px-5 py-8 text-sm text-dim">
                   目前没有可继续追踪的真实训练领域。
                 </div>
               )}
@@ -472,7 +471,7 @@ export default function Profile() {
                 />
               )}
               {extraTopicCount > 0 && (
-                <div className="rounded-2xl border border-border/70 bg-black/[0.02] px-4 py-3 text-xs leading-5 text-dim dark:bg-white/[0.02]">
+                <div className="rounded-xl border border-border/70 bg-black/[0.02] px-4 py-3 text-xs leading-5 text-dim dark:bg-white/[0.02]">
                   还有 {extraTopicCount} 个领域在排队，完整列表见下方能力地图。
                 </div>
               )}
@@ -560,17 +559,15 @@ export default function Profile() {
           {/* 主推行为模式 + 四 namespace 摘要 */}
           <div className={dimensionAverages ? "" : "mt-6"}>
             {featuredBehavior ? (
-              <div className="rounded-[20px] border border-amber-500/20 bg-[linear-gradient(135deg,rgba(245,158,11,0.06),rgba(251,191,36,0.03))] p-5 md:p-6 dark:bg-[linear-gradient(135deg,rgba(245,158,11,0.10),rgba(251,191,36,0.04))]">
+              <div className="rounded-xl border border-primary/20 bg-primary/[0.04] p-5 md:p-6">
                 <div className="inline-flex rounded-full bg-amber-500/12 px-3 py-1 text-xs font-medium text-amber-600 dark:text-amber-400">
                   最突出的行为模式
                 </div>
                 <div className="mt-3 text-lg font-semibold leading-relaxed md:text-xl">
-                  {featuredBehavior.description || featuredBehavior.id}
+                  {featuredBehavior.description || "暂无特征描述"}
                 </div>
                 <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-dim">
-                  <span>{PERFORMANCE_DIMENSIONS[featuredBehavior.namespace]?.label || featuredBehavior.namespace}</span>
-                  <span>·</span>
-                  <span className="font-mono">{featuredBehavior.id}</span>
+                  <span>{PERFORMANCE_DIMENSIONS[featuredBehavior.namespace]?.label || "其他"}</span>
                   <span>·</span>
                   <span>出现 {featuredBehavior.times_seen || 1} 次</span>
                 </div>
@@ -581,7 +578,7 @@ export default function Profile() {
                 )}
               </div>
             ) : (
-              <div className="rounded-[20px] border border-dashed border-border/70 px-5 py-7 text-sm leading-6 text-dim">
+              <div className="rounded-xl border border-dashed border-border/70 px-5 py-7 text-sm leading-6 text-dim">
                 还没有累积到稳定的行为模式。完成下一次面试后，系统会按四个维度（推导 / 叙事 / 表达 / 元认知）开始识别你的模式。
               </div>
             )}
@@ -603,7 +600,7 @@ export default function Profile() {
                 <SectionHeader
                   icon={<Brain size={18} />}
                   title="模式清单"
-                  caption="按维度分组的所有 behavior_signals，点开行可看证据片段。"
+                  caption="按维度归类的表达与推导特征，点击可查看对应回答片段。"
                 />
                 <div className="mt-4">
                   <BehaviorSignalList namespaces={behaviorView.namespaces} />
@@ -622,7 +619,7 @@ export default function Profile() {
               icon={<TrendingUp size={18} />}
               title="成长趋势"
             />
-            <div className="mt-5 rounded-[24px] border border-border/70 bg-black/[0.02] p-3 dark:bg-white/[0.02] md:p-4">
+            <div className="mt-5 rounded-xl border border-border/70 bg-black/[0.02] p-3 dark:bg-white/[0.02] md:p-4">
               <ScoreChart history={scoreHistory} />
             </div>
           </CardContent>
