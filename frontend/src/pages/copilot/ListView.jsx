@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { toast } from "sonner";
 import { Brain, Building2, Clock, Loader2, Plus, Radio, Trash2 } from "lucide-react";
 
 import { deleteCopilotPrep, listCopilotPreps } from "../../api/copilot";
@@ -7,6 +8,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import PageContainer from "@/components/PageContainer";
 import PageHeader from "@/components/PageHeader";
+import ConfirmDialog from "@/components/ConfirmDialog";
 import EmptyState from "@/components/EmptyState";
 
 import { formatTime } from "./shared";
@@ -14,6 +16,8 @@ import { formatTime } from "./shared";
 export default function ListView({ onNew, onSelect }) {
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [pendingDelete, setPendingDelete] = useState(null);
+  const [deleting, setDeleting] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -41,34 +45,33 @@ export default function ListView({ onNew, onSelect }) {
     return () => clearInterval(id);
   }, [items, load]);
 
-  const handleDelete = async (prepId, event) => {
-    event.stopPropagation();
-    if (!window.confirm("删除这份准备及其所有实战记录？已生成的复盘、对话副本和长期画像会保留。")) return;
+  const handleDelete = async () => {
+    if (!pendingDelete || deleting) return;
+    setDeleting(true);
     try {
-      await deleteCopilotPrep(prepId);
-      setItems((prev) => prev.filter((item) => item.prep_id !== prepId));
-    } catch {
-      /* ignore */
+      await deleteCopilotPrep(pendingDelete);
+      setItems((prev) => prev.filter((item) => item.prep_id !== pendingDelete));
+      setPendingDelete(null);
+    } catch (error) {
+      toast.error("删除失败：" + (error.message || "请稍后重试"));
+    } finally {
+      setDeleting(false);
     }
   };
 
   return (
     <PageContainer size="wide">
-      <Card className="overflow-hidden border-border/80 bg-card/76 mb-6">
-        <CardContent className="p-5 md:p-6 xl:p-7">
-          <PageHeader
-            icon={<Brain size={21} />}
-            eyebrow="面试辅助"
-            title="面试 Copilot"
-            description="提前准备好面试分析，面试时一键开启实时辅助。多 Agent 预测 HR 提问走向，实时给出回答建议。"
-            actions={(
-              <Button variant="gradient" size="lg" className="shrink-0" onClick={onNew}>
-                <Plus size={18} /> 新建面试准备
-              </Button>
-            )}
-          />
-        </CardContent>
-      </Card>
+      <PageHeader
+        className="mb-6"
+        icon={<Brain size={21} />}
+        title="面试 Copilot"
+        description="提前分析岗位要求和面试官可能的提问，面试时获取实时回答建议。"
+        actions={(
+          <Button onClick={onNew}>
+            <Plus size={18} /> 新建面试准备
+          </Button>
+        )}
+      />
 
       {loading ? (
         <div className="flex items-center justify-center py-20 text-dim">
@@ -78,9 +81,9 @@ export default function ListView({ onNew, onSelect }) {
         <EmptyState
           icon={<Brain size={20} />}
           title="还没有面试准备"
-          description="点击「新建面试准备」，填写 JD 和目标公司，Copilot 会为你分析 HR 的提问策略。"
+          description="点击「新建面试准备」，填写 JD 和目标公司，Copilot 会为你分析面试官的提问策略。"
           action={(
-            <Button variant="gradient" onClick={onNew}>
+            <Button onClick={onNew}>
               <Plus size={16} /> 新建面试准备
             </Button>
           )}
@@ -90,16 +93,19 @@ export default function ListView({ onNew, onSelect }) {
           {items.map((item) => (
             <Card
               key={item.prep_id}
-              className="border-border/80 hover:border-primary/30 transition-colors cursor-pointer group"
-              onClick={() => onSelect(item.prep_id)}
+              className="group relative transition-colors hover:border-primary/30"
             >
               <CardContent className="p-5">
                 <div className="flex items-start justify-between gap-3 mb-3">
                   <div className="flex items-center gap-2 min-w-0">
                     <Building2 size={16} className="text-primary shrink-0" />
-                    <span className="font-semibold truncate">
+                    <button
+                      type="button"
+                      className="truncate text-left font-semibold after:absolute after:inset-0 after:rounded-xl focus-visible:after:ring-2 focus-visible:after:ring-primary"
+                      onClick={() => onSelect(item.prep_id)}
+                    >
                       {item.company || item.position || "未命名"}
-                    </span>
+                    </button>
                   </div>
                   <Badge
                     variant={
@@ -120,13 +126,13 @@ export default function ListView({ onNew, onSelect }) {
                 )}
 
                 {item.jd_excerpt && (
-                  <div className="text-[13px] text-dim/70 leading-5 line-clamp-2 mb-3">
+                  <div className="text-[13px] text-dim leading-5 line-clamp-2 mb-3">
                     {item.jd_excerpt}...
                   </div>
                 )}
 
                 <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-1.5 text-xs text-dim/60">
+                  <div className="flex items-center gap-1.5 text-xs text-dim">
                     <Clock size={12} />
                     {formatTime(item.created_at)}
                   </div>
@@ -137,13 +143,15 @@ export default function ListView({ onNew, onSelect }) {
                       </Badge>
                     )}
                     {item.status === "running" && (
-                      <span className="text-xs text-blue-300 flex items-center gap-1">
+                      <span className="text-xs text-blue-700 dark:text-blue-300 flex items-center gap-1">
                         <Loader2 size={12} className="animate-spin" /> {item.progress}
                       </span>
                     )}
                     <button
-                      onClick={(event) => handleDelete(item.prep_id, event)}
-                      className="ml-2 p-1 rounded-lg text-dim/40 hover:text-red hover:bg-red/10 transition-colors"
+                      type="button"
+                      aria-label="删除面试准备"
+                      onClick={() => setPendingDelete(item.prep_id)}
+                      className="relative ml-2 rounded-lg p-2 text-dim hover:text-red hover:bg-red/10 transition-colors"
                     >
                       <Trash2 size={14} />
                     </button>
@@ -154,6 +162,16 @@ export default function ListView({ onNew, onSelect }) {
           ))}
         </div>
       )}
+      <ConfirmDialog
+        open={Boolean(pendingDelete)}
+        onOpenChange={(open) => { if (!open) setPendingDelete(null); }}
+        title="删除面试准备？"
+        description="删除这份准备及其所有实战记录？已生成的复盘、对话副本和长期画像会保留。"
+        confirmLabel="确认删除"
+        destructive
+        busy={deleting}
+        onConfirm={handleDelete}
+      />
     </PageContainer>
   );
 }

@@ -1,5 +1,4 @@
 import { useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
 import { FileText, Loader2, Mic, Upload, User, Users } from "lucide-react";
 import { transcribeRecording, analyzeRecording } from "../api/interview";
 import useTaskStatus from "../hooks/useTaskStatus";
@@ -8,37 +7,15 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Card, CardContent } from "@/components/ui/card";
-import { Badge } from "@/components/ui/badge";
 import { Textarea } from "@/components/ui/textarea";
 import PageContainer from "@/components/PageContainer";
 import PageHeader from "@/components/PageHeader";
-import { HintChip, StepRow } from "@/components/WorkflowPrimitives";
 import { statusToneClasses } from "@/lib/statusTone";
 
 const RECORDING_MODES = [
-  {
-    key: "dual",
-    label: "双人对话",
-    sub: "面试官 + 你",
-    Icon: Users,
-    tone: "blue",
-    note: "适合完整面试录音，系统会按对话结构识别追问和回答。",
-  },
-  {
-    key: "solo",
-    label: "单人录音",
-    sub: "只有你",
-    Icon: User,
-    tone: "green",
-    note: "适合技术表达、自我介绍或复盘独白，重点看表达质量和内容完整度。",
-  },
+  { key: "dual", label: "双人对话", sub: "面试官提问，你来回答", Icon: Users },
+  { key: "solo", label: "单人录音", sub: "自我介绍或技术讲解", Icon: User },
 ];
-
-function modeClasses(selected, tone) {
-  if (!selected) return "border-border/75 bg-card/72 hover:border-border";
-  if (tone === "green") return "border-green/30 bg-green/8";
-  return "border-blue-500/30 bg-blue-500/8";
-}
 
 function formatFileSize(size) {
   if (!size) return null;
@@ -47,7 +24,8 @@ function formatFileSize(size) {
   return `${(size / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function buildStatus({ inputTab, audioFile, transcriptCount, transcribing, analyzing }) {
+function buildStatus({ inputTab, audioFile, transcriptCount, transcribing, analyzing, submitted }) {
+  if (submitted) return { label: "已提交", tone: "green", hint: "正在生成复盘结果" };
   if (analyzing) return { label: "分析中", tone: "blue", hint: "正在生成复盘结果" };
   if (transcribing) return { label: "转写中", tone: "blue", hint: "正在把录音转成文本" };
   if (transcriptCount > 0) return { label: "可分析", tone: "green", hint: "文本已准备好" };
@@ -56,15 +34,7 @@ function buildStatus({ inputTab, audioFile, transcriptCount, transcribing, analy
   return { label: "待上传", tone: "neutral", hint: "先选择录音文件" };
 }
 
-function buildSourceLabel({ inputTab, audioFile, transcriptCount }) {
-  if (audioFile && transcriptCount > 0) return "录音转写";
-  if (audioFile) return "上传录音";
-  if (inputTab === "paste" || transcriptCount > 0) return "文本输入";
-  return "待选择";
-}
-
 export default function RecordingAnalysis() {
-  const navigate = useNavigate();
   const { startTask } = useTaskStatus();
   const fileRef = useRef(null);
 
@@ -79,12 +49,10 @@ export default function RecordingAnalysis() {
   const [submitted, setSubmitted] = useState(false);
   const [error, setError] = useState(null);
 
-  const currentMode = RECORDING_MODES.find((item) => item.key === recordingMode) || RECORDING_MODES[0];
   const transcriptCount = transcript.trim().length;
   const canTranscribe = inputTab === "upload" && !!audioFile && transcriptCount === 0 && !transcribing && !analyzing;
   const canAnalyze = transcriptCount > 0 && !transcribing && !analyzing && !submitted;
-  const status = buildStatus({ inputTab, audioFile, transcriptCount, transcribing, analyzing });
-  const sourceLabel = buildSourceLabel({ inputTab, audioFile, transcriptCount });
+  const status = buildStatus({ inputTab, audioFile, transcriptCount, transcribing, analyzing, submitted });
 
   const handleFileChange = (event) => {
     const file = event.target.files?.[0];
@@ -125,322 +93,142 @@ export default function RecordingAnalysis() {
   };
 
   return (
-    <PageContainer size="wide">
-      <div className="grid gap-5 xl:grid-cols-[minmax(0,1.55fr)_380px] 2xl:grid-cols-[minmax(0,1.65fr)_400px]">
-        <div className="min-w-0 space-y-5">
-          <Card className="overflow-hidden border-border/80 bg-card/76">
-            <CardContent className="p-5 md:p-6 xl:p-7">
-              <div className="flex flex-col gap-6">
-                <PageHeader
-                  icon={<Mic size={21} />}
-                  eyebrow="录音复盘工作区"
-                  title="录音复盘"
-                  description="上传面试录音或直接粘贴文本，先拿到可分析文本，再进入 AI 复盘。"
-                  bordered
-                />
-
-                <div className="space-y-3">
-                  <div className="text-[11px] font-semibold uppercase tracking-[0.18em] text-dim/80">录音模式</div>
-                  <div className="grid gap-3 md:grid-cols-2">
-                    {RECORDING_MODES.map((item) => {
-                      const selected = recordingMode === item.key;
-                      return (
-                        <button
-                          key={item.key}
-                          type="button"
-                          className={cn(
-                            "rounded-[24px] border p-4 text-left transition-colors",
-                            modeClasses(selected, item.tone)
-                          )}
-                          onClick={() => setRecordingMode(item.key)}
-                        >
-                          <div className="flex items-start gap-3">
-                            <div
-                              className={cn(
-                                "flex h-11 w-11 items-center justify-center rounded-2xl",
-                                selected
-                                  ? item.tone === "green"
-                                    ? "bg-green/15 text-green"
-                                    : "bg-blue-500/15 text-blue-400"
-                                  : "bg-hover text-dim"
-                              )}
-                            >
-                              <item.Icon size={20} />
-                            </div>
-                            <div className="min-w-0 flex-1">
-                              <div className="flex flex-wrap items-center gap-2">
-                                <div className="text-sm font-semibold">{item.label}</div>
-                                {selected && <Badge variant={item.tone === "green" ? "success" : "blue"}>当前模式</Badge>}
-                              </div>
-                              <div className="mt-0.5 text-xs text-dim">{item.sub}</div>
-                              <div className="mt-2 text-[13px] leading-6 text-dim">{item.note}</div>
-                            </div>
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                <div className="grid gap-4 md:grid-cols-2">
-                  <div className="space-y-2">
-                    <Label className="text-[11px] font-semibold uppercase tracking-[0.18em] text-dim/80">公司</Label>
-                    <Input
-                      className="h-12 rounded-2xl bg-card/90"
-                      placeholder="例：字节跳动"
-                      value={company}
-                      onChange={(event) => setCompany(event.target.value)}
+    <PageContainer size="default">
+      <div className="mx-auto max-w-3xl space-y-5">
+        <PageHeader
+          icon={<Mic size={21} />}
+          title="录音复盘"
+          description="上传录音或粘贴文字，确认内容后生成面试复盘。"
+        />
+        <Card>
+          <CardContent className="space-y-5 p-5 md:p-6">
+            <fieldset>
+              <legend className="mb-2 text-[13px] font-medium text-text">录音模式</legend>
+              <div className="grid grid-cols-2 gap-3">
+                {RECORDING_MODES.map(({ key, label, sub, Icon }) => (
+                  <label
+                    key={key}
+                    className={cn(
+                      "flex cursor-pointer items-center gap-2 rounded-lg border p-3 transition-colors sm:gap-3",
+                      recordingMode === key ? "border-primary bg-primary/5" : "border-border hover:bg-hover"
+                    )}
+                  >
+                    <Icon size={18} className="hidden shrink-0 text-dim sm:block" />
+                    <span className="flex-1">
+                      <span className="block text-sm font-medium">{label}</span>
+                      <span className="mt-0.5 block text-xs text-dim">{sub}</span>
+                    </span>
+                    <input
+                      type="radio"
+                      name="recording-mode"
+                      value={key}
+                      checked={recordingMode === key}
+                      onChange={() => setRecordingMode(key)}
+                      className="accent-primary"
                     />
-                  </div>
-                  <div className="space-y-2">
-                    <Label className="text-[11px] font-semibold uppercase tracking-[0.18em] text-dim/80">岗位</Label>
-                    <Input
-                      className="h-12 rounded-2xl bg-card/90"
-                      placeholder="例：后端开发实习"
-                      value={position}
-                      onChange={(event) => setPosition(event.target.value)}
-                    />
-                  </div>
-                </div>
-
-                <div className="rounded-[28px] border border-border/80 bg-background/65 p-4 md:p-5">
-                  <div className="flex flex-col gap-3 border-b border-border/70 pb-4 md:flex-row md:items-end md:justify-between">
-                    <div className="min-w-0">
-                      <div className="text-[11px] font-semibold uppercase tracking-[0.18em] text-dim/80">输入方式</div>
-                      <div className="mt-1 text-sm text-dim">
-                        上传录音适合完整面试复盘，粘贴文字适合已有转写稿或手动整理后的内容。
-                      </div>
-                    </div>
-                    <div className="inline-flex shrink-0 self-start gap-1 rounded-xl bg-card/92 p-1 md:self-auto">
-                      {["upload", "paste"].map((tab) => (
-                        <button
-                          key={tab}
-                          type="button"
-                          className={cn(
-                            "shrink-0 whitespace-nowrap rounded-lg px-4 py-2 text-sm transition-colors",
-                            inputTab === tab ? "bg-background text-text shadow-sm font-medium" : "text-dim hover:text-text"
-                          )}
-                          onClick={() => {
-                            setInputTab(tab);
-                            setError(null);
-                          }}
-                        >
-                          {tab === "upload" ? "上传录音" : "粘贴文字"}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  {inputTab === "upload" ? (
-                    <div className="mt-4 space-y-3">
-                      <button
-                        type="button"
-                        className={cn(
-                          "w-full rounded-[24px] border p-6 text-left transition-colors",
-                          audioFile ? "border-primary/30 bg-primary/5" : "border-dashed border-border/80 bg-card/55 hover:bg-card/72"
-                        )}
-                        onClick={() => fileRef.current?.click()}
-                      >
-                        <div className="flex flex-col items-center gap-3 text-center">
-                          <div className={cn("flex h-14 w-14 items-center justify-center rounded-2xl", audioFile ? "bg-primary/12 text-primary" : "bg-hover text-dim")}>
-                            {audioFile ? <FileText size={24} /> : <Upload size={24} />}
-                          </div>
-                          {audioFile ? (
-                            <div>
-                              <div className="text-base font-semibold">{audioFile.name}</div>
-                              <div className="mt-1 text-sm text-dim">
-                                {formatFileSize(audioFile.size)} · 点击可重新选择文件
-                              </div>
-                            </div>
-                          ) : (
-                            <div>
-                              <div className="text-base font-semibold">点击上传音频文件</div>
-                              <div className="mt-1 text-sm text-dim">支持 mp3、wav、m4a、webm 等常见格式</div>
-                            </div>
-                          )}
-                        </div>
-                        <input ref={fileRef} type="file" accept="audio/*" className="hidden" onChange={handleFileChange} />
-                      </button>
-
-                      <div className="grid gap-3 md:grid-cols-3">
-                        <HintChip title="完整录音优先" description="不要只截最后几分钟，否则上下文会断掉。" />
-                        <HintChip title="先转写再分析" description="分析基于文本，不是直接读音频内容。" />
-                        <HintChip title="音质越稳越好" description="背景噪音越少，转写误差越小。" />
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="mt-4">
-                      <div className="mb-2 flex items-center justify-between gap-3">
-                        <div className="text-sm font-semibold">待分析文本</div>
-                        <div className="text-xs text-dim tabular-nums">{transcriptCount} 字</div>
-                      </div>
-                      <Textarea
-                        className="min-h-[340px] rounded-[24px] border-border/70 bg-background/80 px-4 py-4 text-[15px] leading-7 resize-y"
-                        placeholder={
-                          recordingMode === "dual"
-                            ? "粘贴面试对话记录。\n\n示例：\n面试官：请介绍一下你自己\n我：我是..."
-                            : "粘贴你的技术表达、项目复盘或自我介绍内容。"
-                        }
-                        value={transcript}
-                        onChange={(event) => setTranscript(event.target.value)}
-                      />
-                    </div>
-                  )}
-                </div>
-
-                {inputTab === "upload" && transcriptCount > 0 && (
-                  <Card className="border-border/80 bg-card/72">
-                    <CardContent className="p-4 md:p-5">
-                      <div className="flex items-center justify-between gap-3 border-b border-border/70 pb-3">
-                        <div>
-                          <div className="text-sm font-semibold">转写结果</div>
-                          <div className="mt-1 text-[13px] leading-6 text-dim">可直接编辑修正后再开始分析。</div>
-                        </div>
-                        <div className="text-xs text-dim tabular-nums">{transcriptCount} 字</div>
-                      </div>
-                      <Textarea
-                        className="mt-4 min-h-[340px] rounded-[24px] border-border/70 bg-background/80 px-4 py-4 text-[15px] leading-7 resize-y"
-                        value={transcript}
-                        onChange={(event) => setTranscript(event.target.value)}
-                      />
-                    </CardContent>
-                  </Card>
-                )}
+                  </label>
+                ))}
               </div>
-            </CardContent>
-          </Card>
+            </fieldset>
 
-          {error && (
-            <div className="rounded-2xl border border-red/20 bg-red/10 px-4 py-3 text-sm text-red">
-              {error}
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div className="space-y-2">
+                <Label htmlFor="recording-company">公司</Label>
+                <Input
+                  id="recording-company"
+                  placeholder="例：字节跳动"
+                  value={company}
+                  onChange={(event) => setCompany(event.target.value)}
+                />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="recording-position">岗位</Label>
+                <Input
+                  id="recording-position"
+                  placeholder="例：后端开发实习"
+                  value={position}
+                  onChange={(event) => setPosition(event.target.value)}
+                />
+              </div>
             </div>
-          )}
-        </div>
 
-        <div className="space-y-5 xl:sticky xl:top-6 xl:self-start">
-          <Card className="overflow-hidden border-primary/15 bg-[radial-gradient(circle_at_top_left,rgba(59,130,246,0.1),transparent_38%),linear-gradient(180deg,rgba(255,255,255,0.98),rgba(244,247,255,0.92))] dark:bg-[radial-gradient(circle_at_top_left,rgba(59,130,246,0.12),transparent_34%),linear-gradient(180deg,rgba(24,24,27,0.98),rgba(30,41,59,0.84))]">
-            <CardContent className="p-5">
-              <div className="flex items-center justify-between gap-3">
-                <div>
-                  <div className="text-[11px] font-semibold uppercase tracking-[0.18em] text-dim/80">决策面板</div>
-                  <div className="mt-1 text-lg font-semibold">先拿到可分析文本</div>
-                </div>
-                <div className={cn("shrink-0 whitespace-nowrap rounded-full border px-3 py-1 text-sm", statusToneClasses(status.tone))}>
-                  {status.label}
-                </div>
+            <div className="space-y-3">
+              <div role="group" aria-label="输入方式" className="inline-flex gap-1 rounded-lg bg-hover p-1">
+                {["upload", "paste"].map((tab) => (
+                  <button
+                    key={tab}
+                    type="button"
+                    aria-pressed={inputTab === tab}
+                    className={cn(
+                      "rounded-lg px-4 py-1.5 text-sm transition-colors",
+                      inputTab === tab ? "bg-card font-medium text-text shadow-sm" : "text-dim hover:text-text"
+                    )}
+                    onClick={() => {
+                      setInputTab(tab);
+                      setError(null);
+                    }}
+                  >
+                    {tab === "upload" ? "上传录音" : "粘贴文字"}
+                  </button>
+                ))}
               </div>
 
-              <div className="mt-4 space-y-3">
-                <StepRow
-                  index="01"
-                  title="选择录音模式"
-                  description={currentMode.label}
-                  done={!!recordingMode}
-                />
-                <StepRow
-                  index="02"
-                  title="准备输入内容"
-                  description={
-                    inputTab === "upload"
-                      ? audioFile
-                        ? "录音文件已选择。"
-                        : "先选择一段可复盘的录音。"
-                      : transcriptCount > 0
-                        ? "文本内容已填写。"
-                        : "先粘贴可分析文本。"
+              {inputTab === "upload" && (
+                <>
+                  <button
+                    type="button"
+                    className="flex w-full flex-col items-center gap-2 rounded-lg border border-dashed border-border p-6 text-center transition-colors hover:border-primary hover:bg-hover"
+                    onClick={() => fileRef.current?.click()}
+                  >
+                    {audioFile ? <FileText size={22} className="text-primary" /> : <Upload size={22} className="text-dim" />}
+                    <span className="max-w-full break-all text-sm font-medium">{audioFile ? audioFile.name : "点击上传音频文件"}</span>
+                    <span className="text-xs text-dim">
+                      {audioFile ? `${formatFileSize(audioFile.size)} · 点击可重新选择文件` : "支持 mp3、wav、m4a、webm 等常见格式"}
+                    </span>
+                  </button>
+                  <input ref={fileRef} type="file" accept="audio/*" className="hidden" onChange={handleFileChange} />
+                  <p className="text-xs leading-5 text-dim">建议使用完整面试录音，转写完成后可编辑修正再开始分析。</p>
+                </>
+              )}
+            </div>
+
+            {(inputTab === "paste" || transcriptCount > 0) && (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-3">
+                  <Label htmlFor="recording-transcript">{inputTab === "upload" ? "转写结果" : "待分析文本"}</Label>
+                  <span className="text-xs tabular-nums text-dim">{transcriptCount} 字</span>
+                </div>
+                <Textarea
+                  id="recording-transcript"
+                  className="min-h-[340px] resize-y rounded-lg leading-7"
+                  placeholder={
+                    recordingMode === "dual"
+                      ? "粘贴面试对话记录。\n\n示例：\n面试官：请介绍一下你自己\n我：我是..."
+                      : "粘贴你的技术表达、项目复盘或自我介绍内容。"
                   }
-                  done={inputTab === "upload" ? !!audioFile : transcriptCount > 0}
-                  active={inputTab === "upload" ? !audioFile : transcriptCount === 0}
-                />
-                <StepRow
-                  index="03"
-                  title="获取可分析文本"
-                  description={
-                    transcriptCount > 0
-                      ? "文本已就绪，可以直接进入 AI 复盘。"
-                      : inputTab === "upload"
-                        ? "上传录音后需要先做转写。"
-                        : "粘贴文字本身就是可分析文本。"
-                  }
-                  done={transcriptCount > 0}
-                  active={inputTab === "upload" && !!audioFile && transcriptCount === 0}
+                  value={transcript}
+                  onChange={(event) => setTranscript(event.target.value)}
                 />
               </div>
+            )}
 
-              <div className="mt-5 grid grid-cols-2 gap-2">
-                <MiniMetric label="输入来源" value={sourceLabel} />
-                <MiniMetric label="文本长度" value={transcriptCount} />
-                <MiniMetric label="音频文件" value={audioFile ? "已选" : "未选"} />
-                <MiniMetric label="当前模式" value={currentMode.label} />
+            {error && <p role="alert" className="text-sm text-red">{error}</p>}
+            <div className="flex flex-col gap-3 border-t border-border pt-4 sm:flex-row sm:items-center sm:justify-between">
+              <div role="status" className="flex items-center gap-2 text-xs text-dim">
+                <span className={cn("rounded-full border px-2.5 py-1", statusToneClasses(status.tone))}>{status.label}</span>
+                {status.hint}
               </div>
-
-              <div className="mt-5 space-y-3">
-                <Button
-                  variant={canAnalyze ? "gradient" : "outline"}
-                  size="lg"
-                  className="w-full"
-                  disabled={!canTranscribe && !canAnalyze}
-                  onClick={canTranscribe ? handleTranscribe : handleAnalyze}
-                >
-                  {transcribing ? (
-                    <>
-                      <Loader2 size={18} className="animate-spin" />
-                      转写中...
-                    </>
-                  ) : analyzing ? (
-                    <>
-                      <Loader2 size={18} className="animate-spin" />
-                      AI 分析中...
-                    </>
-                  ) : canTranscribe ? (
-                    "先转写这段录音"
-                  ) : (
-                    "开始分析"
-                  )}
-                </Button>
-
-                <div className="rounded-2xl border border-border/75 bg-card/72 px-3.5 py-3 text-[13px] leading-6 text-dim">
-                  {status.hint}
-                </div>
-
-                <Button variant="ghost" className="w-full" onClick={() => navigate("/")}>
-                  返回首页
-                </Button>
-              </div>
-            </CardContent>
-          </Card>
-
-          <Card className="border-border/80">
-            <CardContent className="p-5">
-              <div className="text-[11px] font-semibold uppercase tracking-[0.18em] text-dim/80">当前设置</div>
-              <div className="mt-3 space-y-3 text-sm">
-                <InfoRow label="录音模式" value={currentMode.label} />
-                <InfoRow label="输入来源" value={sourceLabel} />
-                <InfoRow label="公司" value={company.trim() || "未填写"} />
-                <InfoRow label="岗位" value={position.trim() || "未填写"} />
-              </div>
-            </CardContent>
-          </Card>
-        </div>
+              <Button
+                disabled={!canTranscribe && !canAnalyze}
+                onClick={canTranscribe ? handleTranscribe : handleAnalyze}
+              >
+                {(transcribing || analyzing) && <Loader2 size={16} className="animate-spin" />}
+                {transcribing ? "转写中…" : analyzing ? "分析中…" : inputTab === "upload" && !transcriptCount ? "先转写这段录音" : "开始分析"}
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
       </div>
     </PageContainer>
-  );
-}
-
-function MiniMetric({ label, value }) {
-  return (
-    <div className="rounded-2xl border border-border/75 bg-card/75 px-3 py-2.5">
-      <div className="text-[11px] uppercase tracking-[0.16em] text-dim/80">{label}</div>
-      <div className="mt-1 text-lg font-semibold">{value}</div>
-    </div>
-  );
-}
-
-function InfoRow({ label, value }) {
-  return (
-    <div className="flex items-start justify-between gap-3 rounded-2xl border border-border/70 bg-card/72 px-3.5 py-3">
-      <div className="shrink-0 text-dim">{label}</div>
-      <div className="min-w-0 text-right font-medium">{value}</div>
-    </div>
   );
 }

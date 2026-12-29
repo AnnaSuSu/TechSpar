@@ -90,7 +90,7 @@ export default function RealtimePhase({ prepId, onBack }) {
       case "error":
         setAnswerLoading(false);
         setAnswerStreaming(false);
-        setProgressMsg(`Error: ${msg.message}`);
+        setProgressMsg(`出错了：${msg.message}`);
         break;
     }
   }, []);
@@ -187,25 +187,25 @@ export default function RealtimePhase({ prepId, onBack }) {
 
   return (
     <div className="flex-1 flex flex-col h-full overflow-hidden">
-      <div className="flex items-center justify-between px-5 py-3 border-b border-border shrink-0 bg-card/50">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3 border-b border-border shrink-0 bg-card">
         <div className="flex items-center gap-3">
           <Brain size={20} className="text-primary" />
           <span className="font-semibold text-sm">面试 Copilot</span>
-          <Badge variant={connected ? "green" : "destructive"} className={cn("text-xs", connected && "copilot-connected-pulse")}>
-            <span className={cn("inline-block w-1.5 h-1.5 rounded-full mr-1.5", connected ? "bg-green copilot-breathe" : "bg-red")} />
+          <Badge variant={connected ? "success" : "destructive"} className="shrink-0">
+            <span className={cn("inline-block w-1.5 h-1.5 rounded-full mr-1.5", connected ? "bg-green" : "bg-red")} />
             {connected ? "已连接" : "未连接"}
           </Badge>
           {perfMetrics && (
-            <div className="flex items-center gap-1.5 text-[11px] text-dim/70 tabular-nums ml-2 bg-card/80 border border-border/50 rounded-full px-2.5 py-1">
+            <div className="flex items-center gap-1.5 text-xs text-dim tabular-nums ml-2 bg-card border border-border/50 rounded-full px-2.5 py-1">
               {perfMetrics.warming ? (
                 <>
                   <Loader2 size={10} className="animate-spin text-primary/50" />
-                  <span>LLM 测速中...</span>
+                  <span>正在测量响应时间…</span>
                 </>
               ) : (
                 <>
                   <Sparkles size={10} className="text-primary/50" />
-                  <span>{(perfMetrics.firstTokenMs / 1000).toFixed(1)}s 首token</span>
+                  <span>{(perfMetrics.firstTokenMs / 1000).toFixed(1)}s 首次响应</span>
                   {perfMetrics.totalMs > 0 && (
                     <>
                       <span className="text-border">·</span>
@@ -221,17 +221,17 @@ export default function RealtimePhase({ prepId, onBack }) {
           <Button
             size="sm"
             variant={listening ? "destructive" : "outline"}
-            className="rounded-2xl"
+            className="rounded-lg"
             onClick={listening || starting ? stopListening : () => startListening(microphoneId)}
             disabled={!connected || !started || !audioReady}
           >
             {listening ? <MicOff size={14} className="mr-1.5" /> : <Mic size={14} className="mr-1.5" />}
             {starting ? "取消授权" : listening ? "停止采集" : "开始双路采集"}
           </Button>
-          <Button size="icon" variant="ghost" className="rounded-2xl h-9 w-9" onClick={toggleFullscreen}>
+          <Button size="icon" variant="ghost" className="rounded-lg h-9 w-9" aria-label={isFullscreen ? "退出全屏" : "进入全屏"} onClick={toggleFullscreen}>
             {isFullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
           </Button>
-          <Button size="sm" variant="ghost" className="rounded-2xl" onClick={handleEnd} disabled={ending} title="请等最后一句识别完成后再结束，正在识别的内容不会保存">
+          <Button size="sm" variant="ghost" className="rounded-lg" onClick={handleEnd} disabled={ending} title="请等最后一句识别完成后再结束，正在识别的内容不会保存">
             {ending ? "正在保存记录..." : "结束面试"}
           </Button>
         </div>
@@ -240,7 +240,7 @@ export default function RealtimePhase({ prepId, onBack }) {
       <div className="px-5 py-3 border-b border-border space-y-3 shrink-0">
         <div className="flex flex-wrap items-center gap-3 text-sm">
           <label htmlFor="copilot-microphone">你的麦克风</label>
-          <select id="copilot-microphone" className="rounded-xl border border-border bg-background px-3 py-2" value={microphoneId} disabled={listening || starting} onChange={(event) => setMicrophoneId(event.target.value)}>
+          <select id="copilot-microphone" className="rounded-lg border border-border bg-card px-3 py-2" value={microphoneId} disabled={listening || starting} onChange={(event) => setMicrophoneId(event.target.value)}>
             <option value="">系统默认麦克风</option>
             {microphones.filter((device) => device.deviceId && device.deviceId !== "default").map((device, index) => <option key={device.deviceId} value={device.deviceId}>{device.label || `麦克风 ${index + 1}`}</option>)}
           </select>
@@ -248,7 +248,7 @@ export default function RealtimePhase({ prepId, onBack }) {
         </div>
         <div className="grid grid-cols-2 gap-4">
           {[['microphone', '自己 · 麦克风'], ['system', '对方 · 系统音频']].map(([source, label]) => (
-            <div key={source} className="rounded-xl border border-border px-3 py-2 text-xs">
+            <div key={source} className="rounded-lg border border-border px-3 py-2 text-xs">
               <div className="flex justify-between gap-2"><span>{label}</span><span className="text-dim">{!listening ? '未采集' : levels[source].active ? '收到声音' : levels[source].heard ? '当前安静' : '尚未检测到声音'}</span></div>
               <meter className="mt-2 h-2 w-full" min="0" max="1" value={Math.min(1, levels[source].rms * 5)} aria-label={`${label}音量`} />
             </div>
@@ -260,7 +260,7 @@ export default function RealtimePhase({ prepId, onBack }) {
       </div>
 
       {progressMsg && (
-        <div className="px-5 py-2.5 bg-gradient-to-r from-primary/8 to-primary/3 border-b border-primary/10 text-sm text-primary flex items-center gap-2 shrink-0">
+        <div className="px-5 py-2.5 bg-card border-b border-border text-sm text-dim flex items-center gap-2 shrink-0">
           <Loader2 size={14} className="animate-spin" /> {progressMsg}
         </div>
       )}
@@ -268,67 +268,51 @@ export default function RealtimePhase({ prepId, onBack }) {
       <div className="flex-1 flex overflow-hidden">
         <div className="flex-1 flex flex-col border-r border-border min-w-0">
           {(asrText.hr || asrText.candidate) && (
-            <div className="px-5 py-2.5 bg-card/50 border-b border-border/50 text-sm text-dim shrink-0">
-              {asrText.hr && <p>对方：{asrText.hr}</p>}
-              {asrText.candidate && <p>自己：{asrText.candidate}</p>}
+            <div className="px-5 py-2.5 bg-card border-b border-border/50 text-sm text-dim shrink-0">
+              {asrText.hr && <p>面试官：{asrText.hr}</p>}
+              {asrText.candidate && <p>我：{asrText.candidate}</p>}
             </div>
           )}
 
-          <div className="px-5 py-3 border-b border-border/40 bg-background/40 backdrop-blur-md shrink-0 grid grid-cols-2 gap-3 shadow-[0_1px_15px_rgba(0,0,0,0.02)] z-10">
-            <div className="min-w-0 rounded-xl border border-border/50 bg-card/65 px-4 py-2.5 shadow-sm">
-              <div className="flex items-center gap-2 mb-1">
-                <span className={cn("inline-block w-2 h-2 rounded-full shrink-0", monitorData?.phase ? "bg-cyan-500 animate-pulse shadow-[0_0_8px_rgba(6,182,212,0.8)]" : "bg-dim/30")} />
-                <span className="font-bold text-text uppercase tracking-[0.16em] text-[11px]">
-                  {monitorData?.phase || "监听引擎"}
-                </span>
-              </div>
-              <p className={cn("text-[12.5px] leading-[1.55] line-clamp-2", monitorData?.strategy_tip ? "text-cyan-400/95 font-medium" : "text-dim/40")}>
-                {monitorData?.strategy_tip || "等待对话启动分析..."}
+          <div className="grid shrink-0 grid-cols-2 gap-3 border-b border-border bg-card px-5 py-3">
+            <div className="min-w-0">
+              <div className="text-[13px] font-medium text-text">{monitorData?.phase || "监听引擎"}</div>
+              <p className="mt-1 line-clamp-2 text-xs leading-5 text-dim">
+                {monitorData?.strategy_tip || "等待对话开始…"}
               </p>
             </div>
-
-            <div className="min-w-0 rounded-xl border border-border/50 bg-card/65 px-4 py-2.5 shadow-sm">
-              <div className="flex items-center gap-2 mb-1">
-                <span className={cn("inline-block w-2 h-2 rounded-full shrink-0", hrProfile ? "bg-violet-500 animate-pulse shadow-[0_0_8px_rgba(139,92,246,0.8)]" : "bg-dim/30")} />
-                <span className="font-bold text-text uppercase tracking-[0.16em] text-[11px]">HR 行为基线</span>
-              </div>
-              <p className={cn("text-[12.5px] leading-[1.55] line-clamp-2", hrProfile ? "text-violet-400/95 font-medium" : "text-dim/40")}>
-                {hrProfile ? `${hrProfile.style} · ${hrProfile.advice}` : "数据采集中 (0/3 轮)"}
+            <div className="min-w-0 border-l border-border pl-3">
+              <div className="text-[13px] font-medium text-text">面试官风格</div>
+              <p className="mt-1 line-clamp-2 text-xs leading-5 text-dim">
+                {hrProfile ? `${hrProfile.style} · ${hrProfile.advice}` : "正在收集对话信息（0/3 轮）"}
               </p>
             </div>
           </div>
 
-          <div className="flex-1 overflow-y-auto px-5 py-4 space-y-3 relative bg-card/10">
+          <div className="flex-1 space-y-3 overflow-y-auto px-5 py-4">
             {conversation.length === 0 && started && (
-              <div className="flex flex-col items-center justify-center h-full text-dim text-sm relative">
-                <div className="absolute inset-0 flex items-center justify-center pointer-events-none opacity-20 dark:opacity-30">
-                  <div className="w-[120px] h-[120px] rounded-full border border-primary/20 animate-ping" style={{ animationDuration: "3s" }} />
-                  <div className="absolute w-[240px] h-[240px] rounded-full border border-primary/10 animate-ping" style={{ animationDuration: "4s" }} />
-                </div>
-
-                <div className="relative mb-6 z-10 flex items-center justify-center w-16 h-16 rounded-full bg-primary/10 text-primary shadow-[0_0_20px_rgba(var(--primary-rgb),0.15)]">
-                  <Mic size={28} className="animate-pulse" />
-                </div>
-                <p className="font-medium tracking-widest uppercase text-[12px] z-10 text-text/80">AI Copilot 雷达已开启</p>
-                <p className="text-[12px] text-dim/50 mt-1.5 z-10">开始录音或在下方手动输入 HR 的开场白...</p>
+              <div className="flex h-full flex-col items-center justify-center text-center">
+                <Mic size={24} className="mb-3 text-dim" />
+                <p className="text-sm font-medium text-text">准备就绪，等待对话</p>
+                <p className="mt-1.5 text-xs text-dim">开始采集音频，或在下方手动输入面试官的问题。</p>
               </div>
             )}
             {conversation.length === 0 && !started && (
-              <div className="flex flex-col items-center justify-center h-full">
-                <Loader2 size={28} className="animate-spin text-primary/30 mb-3" />
-                <p className="text-sm text-dim/50 uppercase tracking-widest text-[10px] font-bold">Initializing Engine...</p>
+              <div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-dim">
+                <Loader2 size={22} className="animate-spin" />
+                正在连接辅助引擎…
               </div>
             )}
             {conversation.map((msg, index) => (
               <div
                 key={index}
                 className={cn(
-                  "text-sm rounded-2xl px-4 py-3 max-w-[85%] shadow-sm",
-                  msg.role === "hr" ? "bg-background border border-border/60" : "bg-primary/15 ml-auto border border-primary/10"
+                  "text-sm rounded-lg px-4 py-3 max-w-[85%] shadow-sm",
+                  msg.role === "hr" ? "bg-card border border-border/60" : "bg-primary/15 ml-auto border border-primary/10"
                 )}
               >
-                <span className="text-[10px] uppercase tracking-widest text-dim/70 font-bold block mb-1">
-                  {msg.role === "hr" ? "HR" : "You"}
+                <span className="mb-1 block text-xs font-medium text-dim">
+                  {msg.role === "hr" ? "面试官" : "我"}
                 </span>
                 <span className="leading-relaxed">{msg.text}</span>
               </div>
@@ -336,19 +320,21 @@ export default function RealtimePhase({ prepId, onBack }) {
             <div ref={chatEndRef} />
           </div>
 
-          <div className="px-5 py-4 border-t border-border shrink-0 flex gap-3 bg-card/20 md:px-6">
-              <Button
-                size="sm"
-                variant={inputRole === "hr" ? "outline" : "secondary"}
-                className="rounded-xl h-[46px] px-3 shrink-0 text-xs font-semibold min-w-[56px] shadow-sm transition-all"
-                onClick={() => setInputRole(inputRole === "hr" ? "candidate" : "hr")}
-                disabled={!connected || !started}
-              >
-                {inputRole === "hr" ? "HR" : "You"}
-              </Button>
+          <div className="px-5 py-4 border-t border-border shrink-0 flex gap-3 bg-card md:px-6">
+            <Button
+              size="sm"
+              variant={inputRole === "hr" ? "outline" : "secondary"}
+              className="h-10 min-w-16 shrink-0 rounded-lg"
+              title="切换发言人"
+              onClick={() => setInputRole(inputRole === "hr" ? "candidate" : "hr")}
+              disabled={!connected || !started}
+            >
+              {inputRole === "hr" ? "面试官" : "我"}
+            </Button>
             <Input
-              className="h-[46px] rounded-xl border-border/80 bg-background shadow-sm px-4 focus-visible:bg-card/50"
-              placeholder={inputRole === "hr" ? "手动输入 HR 的问题..." : "记录你的回答..."}
+              className="h-10"
+              aria-label={inputRole === "hr" ? "面试官的问题" : "我的回答"}
+              placeholder={inputRole === "hr" ? "手动输入面试官的问题…" : "记录你的回答…"}
               value={manualInput}
               onChange={(event) => setManualInput(event.target.value)}
               onKeyDown={handleKeyDown}
@@ -356,7 +342,8 @@ export default function RealtimePhase({ prepId, onBack }) {
             />
             <Button
               size="icon"
-              className="rounded-xl h-[46px] w-[46px] shrink-0 shadow-sm"
+              className="h-10 w-10 shrink-0 rounded-lg"
+              aria-label="发送"
               onClick={handleManualSend}
               disabled={!manualInput.trim() || !started}
             >
@@ -365,7 +352,7 @@ export default function RealtimePhase({ prepId, onBack }) {
           </div>
         </div>
 
-        <div className="w-[340px] xl:w-[420px] shrink-0 overflow-y-auto bg-card/[0.03] border-l border-border/50">
+        <div className="w-[340px] xl:w-[420px] shrink-0 overflow-y-auto bg-card border-l border-border/50">
           <CopilotPanel
             update={currentUpdate}
             riskAlert={riskAlert}

@@ -1,8 +1,8 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useNavigate } from "react-router-dom";
-import * as Dialog from "@radix-ui/react-dialog";
+import ConfirmDialog from "@/components/ConfirmDialog";
 import { toast } from "sonner";
-import { AlertTriangle, CalendarDays, ChevronRight, CircleAlert, CircleCheck, Clock, Filter, Hash, LoaderCircle, Play, RotateCw, Trash2 } from "lucide-react";
+import { CalendarDays, ChevronRight, CircleAlert, CircleCheck, Clock, Filter, Hash, LoaderCircle, Play, RotateCw, Trash2 } from "lucide-react";
 import { getHistory, deleteSession, getInterviewTopics, retryReview } from "../api/interview";
 import useTaskStatus from "../hooks/useTaskStatus";
 import { cn } from "@/lib/utils";
@@ -46,7 +46,7 @@ const STATUS_META = {
 };
 
 const STATUS_TONE_STYLE = {
-  success: "bg-success/10 text-success border-success/30",
+  success: "bg-green/10 text-green border-green/30",
   info: "bg-primary/10 text-primary border-primary/30",
   danger: "bg-red/10 text-red border-red/30",
   warn: "bg-orange/10 border-orange/30 text-orange",
@@ -193,9 +193,9 @@ export default function History() {
       <PageContainer size="wide" className="space-y-3">
         <Skeleton className="h-8 w-40" />
         <Skeleton className="h-5 w-72" />
-        <Skeleton className="h-24 w-full rounded-[24px]" />
+        <Skeleton className="h-12 w-full rounded-xl" />
         {[...Array(5)].map((_, index) => (
-          <Skeleton key={index} className="h-20 w-full rounded-[20px]" />
+          <Skeleton key={index} className="h-20 w-full rounded-xl" />
         ))}
       </PageContainer>
     );
@@ -203,112 +203,71 @@ export default function History() {
 
   const hasFilters = modeFilter !== "all" || topicFilter !== "all";
   const showTopicFilter = (modeFilter === "all" || modeFilter === "topic_drill") && topics.length > 0;
-  const activeFilterCount = Number(modeFilter !== "all") + Number(topicFilter !== "all");
 
   return (
     <TooltipProvider delayDuration={0}>
       <PageContainer size="wide">
-        <div className="flex flex-col gap-3 xl:flex-row xl:items-end xl:justify-between">
-          <PageHeader
-            icon={<Clock size={21} />}
-            title="历史记录"
-            description="按模式和领域快速回看训练记录，重点保留时间和评分这两类核心信息。"
-          />
+        <PageHeader
+          icon={<Clock size={21} />}
+          title="历史记录"
+          description="回看历史训练、备面与复盘记录。"
+        />
 
-          <div className="grid gap-2 sm:grid-cols-3 xl:min-w-[520px]">
-            <HistorySummaryChip label="总记录" value={total} hint="已保存记录" />
-            <HistorySummaryChip label="当前列表" value={sessions.length} hint="本页已加载" />
-            <HistorySummaryChip
-              label="筛选状态"
-              value={hasFilters ? "已生效" : "无条件"}
-              hint={hasFilters ? `${activeFilterCount} 项条件` : "当前显示全部记录"}
-              valueClassName={hasFilters ? "text-primary" : "text-text"}
-            />
+        <div className="mt-5 flex flex-wrap items-center gap-2">
+          <div role="group" aria-label="模式筛选" className="flex flex-wrap gap-1">
+            {FILTER_OPTIONS.map((option) => (
+              <Button
+                key={option.key}
+                variant="ghost"
+                size="sm"
+                aria-pressed={modeFilter === option.key}
+                className="rounded-full aria-pressed:bg-primary/10 aria-pressed:text-text aria-pressed:ring-1 aria-pressed:ring-inset aria-pressed:ring-primary/30"
+                onClick={() => handleModeChange(option.key)}
+              >
+                {option.label}
+              </Button>
+            ))}
           </div>
+          {showTopicFilter && (
+            <select
+              aria-label="领域筛选"
+              className="h-8 max-w-full rounded-lg border border-border bg-card px-2 text-[13px] text-text"
+              value={topicFilter}
+              onChange={(event) => handleTopicChange(event.target.value)}
+            >
+              <option value="all">全部领域</option>
+              {topics.map((topic) => (
+                <option key={topic} value={topic}>{topic}</option>
+              ))}
+            </select>
+          )}
+          {hasFilters && (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="rounded-lg"
+              onClick={() => {
+                setModeFilter("all");
+                setTopicFilter("all");
+              }}
+            >
+              清空筛选
+            </Button>
+          )}
+          <span role="status" className="ml-auto inline-flex items-center gap-1.5 text-xs tabular-nums text-dim">
+            {isRefreshing ? (
+              <><LoaderCircle size={14} className="animate-spin" /> 更新中</>
+            ) : (
+              `显示 ${sessions.length} / ${total}`
+            )}
+          </span>
         </div>
 
-        <Card className="mt-3 border-border/80 bg-card/72">
-          <CardContent className="p-3 md:p-4">
-            <div className="grid gap-3 xl:grid-cols-[minmax(0,1.05fr)_minmax(340px,0.95fr)] xl:items-stretch">
-              <div className="min-w-0 rounded-[20px] border border-border/75 bg-background/55 p-3.5 md:p-4">
-                <div className="mb-3 flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.18em] text-dim/80">
-                  <Filter size={13} />
-                  模式筛选
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  {FILTER_OPTIONS.map((option) => (
-                    <Button
-                      key={option.key}
-                      variant={modeFilter === option.key ? "secondary" : "ghost"}
-                      size="sm"
-                      className={cn(
-                        "h-8 rounded-full px-3.5",
-                        modeFilter === option.key && "border border-primary/40 bg-primary/10 text-text"
-                      )}
-                      onClick={() => handleModeChange(option.key)}
-                    >
-                      {option.label}
-                    </Button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="rounded-[20px] border border-border/75 bg-background/65 p-3.5 md:p-4">
-                <div className="mb-3 flex items-center justify-between gap-3">
-                  <div className="text-[11px] font-semibold uppercase tracking-[0.18em] text-dim/80">领域筛选</div>
-                  <div className="text-[11px] text-dim/70">
-                    {showTopicFilter ? "可进一步收窄记录" : "当前模式下不可用"}
-                  </div>
-                </div>
-
-                {showTopicFilter ? (
-                  <label className="flex items-center justify-between gap-3 rounded-2xl border border-border/80 bg-background/80 px-3 py-3 text-sm">
-                    <span className="shrink-0 text-dim">领域</span>
-                    <select
-                      className="min-w-0 flex-1 bg-transparent text-right text-text outline-none"
-                      value={topicFilter}
-                      onChange={(event) => handleTopicChange(event.target.value)}
-                    >
-                      <option value="all">全部领域</option>
-                      {topics.map((topic) => (
-                        <option key={topic} value={topic}>{topic}</option>
-                      ))}
-                    </select>
-                  </label>
-                ) : (
-                  <div className="rounded-2xl border border-dashed border-border/75 bg-background/60 px-3 py-3 text-sm text-dim">
-                    当前模式下没有额外的领域筛选项。
-                  </div>
-                )}
-
-                <div className="mt-3 flex flex-wrap items-center gap-2">
-                  <div className="rounded-full border border-border/80 bg-background/80 px-3 py-1.5 text-sm text-dim">
-                    {buildFilterSummary(modeFilter, topicFilter)}
-                  </div>
-                  {hasFilters && (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      className="h-8 rounded-full px-3 text-dim hover:text-text"
-                      onClick={() => {
-                        setModeFilter("all");
-                        setTopicFilter("all");
-                      }}
-                    >
-                      清空筛选
-                    </Button>
-                  )}
-                </div>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-
         {sessions.length === 0 ? (
-          <Card className="mt-4 border-border/80">
+          <Card className="mt-4">
             <CardContent className="px-6 py-14">
               <div className="mx-auto flex max-w-md flex-col items-center text-center">
-                <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-primary/10 text-primary">
+                <div className="flex h-14 w-14 items-center justify-center rounded-lg bg-primary/10 text-primary">
                   {hasFilters ? <Filter size={22} /> : <CalendarDays size={22} />}
                 </div>
                 <div className="mt-4 text-base font-semibold text-text">
@@ -317,11 +276,11 @@ export default function History() {
                 <p className="mt-2 text-sm leading-6 text-dim">
                   {hasFilters
                     ? "调整模式或领域筛选后，再试一次。"
-                    : "开始一场新的模拟面试后，这里会沉淀你的时间线和评分变化。"}
+                    : "完成训练后，你可以在这里查看评分和复盘。"}
                 </p>
                 {!hasFilters && (
-                  <Button variant="gradient" className="mt-5" onClick={() => navigate("/")}>
-                    去首页开始面试
+                  <Button variant="gradient" className="mt-5" onClick={() => navigate("/topic-drill")}>
+                    去开始训练
                   </Button>
                 )}
               </div>
@@ -329,27 +288,6 @@ export default function History() {
           </Card>
         ) : (
           <>
-            <div className="mt-3 flex items-center justify-between gap-3 border-b border-border/70 pb-2">
-              <div className="flex items-center gap-2">
-                <div className="text-sm font-semibold">训练与备面记录</div>
-                {hasFilters && (
-                  <Badge variant="outline" className="rounded-full px-2.5 py-0.5 text-[11px]">
-                    已筛选
-                  </Badge>
-                )}
-              </div>
-              <div className="text-sm text-dim tabular-nums">
-                {isRefreshing ? (
-                  <span className="inline-flex items-center gap-1.5">
-                    <LoaderCircle size={14} className="animate-spin" />
-                    更新中
-                  </span>
-                ) : (
-                  `显示 ${sessions.length} / ${total}`
-                )}
-              </div>
-            </div>
-
             <div
               aria-busy={isRefreshing}
               className={cn(
@@ -382,41 +320,28 @@ export default function History() {
           </>
         )}
 
-        <DeleteConfirmDialog
-          session={pendingDelete}
+        <ConfirmDialog
           open={Boolean(pendingDelete)}
-          deleting={isDeleting}
+          onOpenChange={(open) => { if (!open) setPendingDelete(null); }}
+          title="删除这条记录？"
+          description={pendingDelete && `将删除 ${pendingDelete.created_at?.slice(0, 10) || "日期未知"} 的「${sessionTitle(pendingDelete)}」记录，删除后无法恢复。`}
+          confirmLabel="确认删除"
+          destructive
+          busy={isDeleting}
           onConfirm={handleDeleteConfirm}
-          onOpenChange={(open) => {
-            if (!open && !isDeleting) setPendingDelete(null);
-          }}
         />
       </PageContainer>
     </TooltipProvider>
   );
 }
 
-function HistorySummaryChip({ label, value, hint, valueClassName = "text-primary" }) {
-  return (
-    <div className="rounded-2xl border border-border/80 bg-card/82 px-3.5 py-3 backdrop-blur-sm">
-      <div className="text-[11px] font-medium uppercase tracking-[0.16em] text-dim/80">{label}</div>
-      <div
-        className={cn(
-          "mt-2 text-2xl font-semibold tracking-tight",
-          valueClassName,
-          typeof value === "number" && "tabular-nums"
-        )}
-      >
-        {value}
-      </div>
-      <div className="mt-1 text-xs text-dim">{hint}</div>
-    </div>
-  );
+function sessionTitle(session) {
+  return session.meta?.position || session.topic || "综合";
 }
 
 function HistoryRow({ session, onOpen, onDelete, onRetry, retrying }) {
   const badge = MODE_BADGES[session.mode] || MODE_BADGES.resume;
-  const title = session.meta?.position || session.topic || "综合";
+  const title = sessionTitle(session);
   const subtitle = session.meta?.company || "";
   const createdDate = session.created_at?.slice(0, 10);
   const compactSessionId = formatSessionId(session.session_id);
@@ -429,9 +354,10 @@ function HistoryRow({ session, onOpen, onDelete, onRetry, retrying }) {
     <Card
       role="button"
       tabIndex={0}
-      className="group cursor-pointer rounded-[20px] border-border/75 bg-card/88 transition-all duration-200 hover:-translate-y-0.5 hover:border-primary/35 hover:bg-card hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:ring-offset-2"
+      className="group cursor-pointer rounded-xl transition-colors hover:border-primary/35 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:ring-offset-2"
       onClick={onOpen}
       onKeyDown={(event) => {
+        if (event.target !== event.currentTarget) return;
         if (event.key === "Enter" || event.key === " ") {
           event.preventDefault();
           onOpen();
@@ -444,7 +370,7 @@ function HistoryRow({ session, onOpen, onDelete, onRetry, retrying }) {
             <div className="flex flex-wrap items-center gap-2">
               <Badge variant={badge.variant}>{badge.text}</Badge>
               <StatusBadge status={status} />
-              <div className="min-w-0 flex-1 truncate text-[15px] font-semibold text-text">{title}</div>
+              <div className="min-w-0 basis-full truncate text-[15px] sm:flex-1 font-semibold text-text">{title}</div>
             </div>
 
             <div className="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-2">
@@ -538,14 +464,6 @@ function StatusBadge({ status }) {
   );
 }
 
-function buildFilterSummary(modeFilter, topicFilter) {
-  const modeLabel = FILTER_OPTIONS.find((item) => item.key === modeFilter)?.label || "全部";
-  if (modeFilter === "all" && topicFilter === "all") return "无筛选条件";
-  if (topicFilter !== "all" && modeFilter === "all") return `全部模式 / ${topicFilter}`;
-  if (topicFilter !== "all") return `${modeLabel} / ${topicFilter}`;
-  return modeLabel;
-}
-
 function TopicBadge({ topic, mode }) {
   return (
     <Badge
@@ -566,108 +484,4 @@ function formatSessionId(sessionId) {
   if (!sessionId) return "#--";
   if (sessionId.length <= 10) return `#${sessionId}`;
   return `#${sessionId.slice(0, 4)}...${sessionId.slice(-4)}`;
-}
-
-function DeleteConfirmDialog({ session, open, deleting, onConfirm, onOpenChange }) {
-  const badge = session ? (MODE_BADGES[session.mode] || MODE_BADGES.resume) : MODE_BADGES.resume;
-  const title = session?.meta?.position || session?.topic || "这条记录";
-  const subtitle = session?.meta?.company || "";
-  const createdDate = session?.created_at?.slice(0, 10) || "未知";
-
-  return (
-    <Dialog.Root open={open} onOpenChange={onOpenChange}>
-      <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-50 bg-black/45 backdrop-blur-[3px] data-[state=open]:animate-fade-in" />
-        <Dialog.Content className="fixed left-1/2 top-1/2 z-50 w-[calc(100vw-2rem)] max-w-[460px] -translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-[28px] border border-border/80 bg-card text-text shadow-[0_24px_90px_rgba(0,0,0,0.35)] outline-none data-[state=open]:animate-bounce-in">
-          <div className="relative p-5 md:p-6">
-            <div className="pointer-events-none absolute inset-x-0 top-0 h-36 bg-gradient-to-br from-red/10 via-orange/10 to-transparent" />
-
-            <div className="relative">
-              <div className="inline-flex h-12 w-12 items-center justify-center rounded-2xl border border-red/15 bg-red/10 text-red shadow-sm">
-                <AlertTriangle size={20} />
-              </div>
-
-              <Dialog.Title className="mt-4 text-[24px] font-display font-semibold tracking-tight">
-                删除这条记录？
-              </Dialog.Title>
-              <Dialog.Description className="mt-1 text-sm leading-6 text-dim">
-                删除后，这场复盘会从历史记录中移除，无法恢复。
-              </Dialog.Description>
-
-              <div className="mt-5 rounded-[22px] border border-border/80 bg-background/80 p-4">
-                <div className="flex flex-wrap items-center gap-2">
-                  <Badge variant={badge.variant}>{badge.text}</Badge>
-                  {session?.topic && <TopicBadge topic={session.topic} mode={session.mode} />}
-                  <ScorePill score={session?.avg_score} />
-                </div>
-
-                <div className="mt-3 text-base font-semibold text-text">{title}</div>
-
-                <div className="mt-3 grid gap-2 sm:grid-cols-2">
-                  <DeleteMetaItem icon={<CalendarDays size={12} />} label="面试时间" value={createdDate} />
-                  <DeleteMetaItem icon={<Hash size={12} />} label="记录 ID" value={formatSessionId(session?.session_id)} />
-                </div>
-
-                {(subtitle || session?.session_id) && (
-                  <div className="mt-3 rounded-2xl bg-hover/80 px-3 py-2.5">
-                    {subtitle && <div className="text-sm text-text">{subtitle}</div>}
-                    {session?.session_id && (
-                      <div className={cn("break-all text-xs text-dim", subtitle && "mt-1")}>
-                        {session.session_id}
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-
-              <div className="mt-4 rounded-[18px] border border-red/12 bg-red/6 px-3.5 py-3">
-                <div className="text-sm font-medium text-text">危险操作</div>
-                <div className="mt-1 text-sm leading-6 text-dim">
-                  删除后不会进入回收站，也不会保留这场记录的评分和复盘入口。
-                </div>
-              </div>
-
-              <div className="mt-5 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-                <Button
-                  variant="outline"
-                  className="h-10 rounded-full px-5"
-                  onClick={() => onOpenChange(false)}
-                  disabled={deleting}
-                >
-                  取消
-                </Button>
-                <Button
-                  variant="destructive"
-                  className="h-10 rounded-full px-5 shadow-[0_12px_30px_rgba(239,68,68,0.18)]"
-                  onClick={onConfirm}
-                  disabled={deleting}
-                >
-                  {deleting ? (
-                    <>
-                      <LoaderCircle size={14} className="animate-spin" />
-                      删除中
-                    </>
-                  ) : (
-                    "确认删除"
-                  )}
-                </Button>
-              </div>
-            </div>
-          </div>
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog.Root>
-  );
-}
-
-function DeleteMetaItem({ icon, label, value }) {
-  return (
-    <div className="rounded-2xl border border-border/70 bg-card px-3 py-2.5">
-      <div className="flex items-center gap-2 text-[11px] uppercase tracking-[0.16em] text-dim/75">
-        {icon}
-        {label}
-      </div>
-      <div className="mt-1.5 text-sm font-medium text-text">{value}</div>
-    </div>
-  );
 }

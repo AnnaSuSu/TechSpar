@@ -10,17 +10,6 @@
   }
 }
 
-@keyframes copilot-pulse-glow {
-  0%,
-  100% {
-    box-shadow: 0 0 0 0 rgba(239, 68, 68, 0);
-  }
-
-  50% {
-    box-shadow: 0 0 12px 2px rgba(239, 68, 68, 0.15);
-  }
-}
-
 @keyframes copilot-shimmer {
   0% {
     background-position: -200% 0;
@@ -28,30 +17,6 @@
 
   100% {
     background-position: 200% 0;
-  }
-}
-
-@keyframes copilot-breathe {
-  0%,
-  100% {
-    opacity: 0.5;
-    transform: scale(1);
-  }
-
-  50% {
-    opacity: 1;
-    transform: scale(1.35);
-  }
-}
-
-@keyframes copilot-connection-pulse {
-  0%,
-  100% {
-    box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.4);
-  }
-
-  50% {
-    box-shadow: 0 0 0 6px rgba(34, 197, 94, 0);
   }
 }
 
@@ -91,20 +56,16 @@
   animation-delay: 0.2s;
 }
 
-.copilot-danger-glow {
-  animation: copilot-pulse-glow 2.5s ease-in-out infinite;
-}
-
 .copilot-shimmer-bg {
   background: linear-gradient(90deg, transparent 30%, rgba(255, 255, 255, 0.06) 50%, transparent 70%);
   background-size: 200% 100%;
   animation: copilot-shimmer 2s infinite linear;
 }
 
-.copilot-breathe {
-  animation: copilot-breathe 2s ease-in-out infinite;
-}
-
-.copilot-connected-pulse {
-  animation: copilot-connection-pulse 2s ease-in-out infinite;
+@media (prefers-reduced-motion: reduce) {
+  .copilot-fade-up,
+  .copilot-shimmer-bg,
+  .copilot-blink {
+    animation: none;
+  }
 }

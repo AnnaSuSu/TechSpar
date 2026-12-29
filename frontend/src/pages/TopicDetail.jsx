@@ -9,9 +9,7 @@ import {
   CircleAlert,
   Gauge,
   RefreshCw,
-  Sparkles,
   Target,
-  TrendingUp,
   Trophy,
 } from "lucide-react";
 import { getTopicIcon } from "../utils/topicIcons";
@@ -99,17 +97,13 @@ export default function TopicDetail() {
       <PageContainer size="wide" className="space-y-4">
         <Skeleton className="h-4 w-24" />
         <Skeleton className="h-12 w-72" />
-        <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-6">
-          {[...Array(6)].map((_, index) => (
-            <Skeleton key={index} className="h-28 rounded-[24px]" />
-          ))}
-        </div>
+        <Skeleton className="h-24 rounded-xl" />
         <div className="grid gap-4 xl:grid-cols-[minmax(0,1.24fr)_minmax(340px,0.86fr)]">
-          <Skeleton className="h-[540px] rounded-[28px]" />
+          <Skeleton className="h-[540px] rounded-xl" />
           <div className="space-y-4">
-            <Skeleton className="h-48 rounded-[28px]" />
-            <Skeleton className="h-60 rounded-[28px]" />
-            <Skeleton className="h-52 rounded-[28px]" />
+            <Skeleton className="h-48 rounded-xl" />
+            <Skeleton className="h-60 rounded-xl" />
+            <Skeleton className="h-52 rounded-xl" />
           </div>
         </div>
       </PageContainer>
@@ -183,7 +177,7 @@ export default function TopicDetail() {
       <div className="mt-3 flex flex-col gap-4 2xl:flex-row 2xl:items-start 2xl:justify-between">
         <div className="min-w-0">
           <div className="flex items-start gap-4">
-            <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-[20px] border border-border/80 bg-card/85 text-dim">
+            <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-lg border border-border bg-card text-dim">
               {getTopicIcon(topicInfo?.icon, 30)}
             </div>
 
@@ -192,7 +186,6 @@ export default function TopicDetail() {
                 {topicInfo?.name || topic}
               </h1>
               <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-dim">
-                <span>{sessions.length} 次训练记录</span>
                 {latestSession?.created_at && <span>最后训练 {formatMinute(latestSession.created_at)}</span>}
                 {mastery.last_assessed && <span>上次评估 {formatMinute(mastery.last_assessed)}</span>}
               </div>
@@ -201,11 +194,6 @@ export default function TopicDetail() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {masteryScore != null && (
-            <Badge variant="outline" className="rounded-full px-3 py-1 text-[12px]">
-              掌握度 {masteryScore}/100
-            </Badge>
-          )}
           {retrospectiveAt && (
             <Badge variant="secondary" className="rounded-full px-3 py-1 text-[12px]">
               回顾更新 {formatShortDate(retrospectiveAt)}
@@ -229,63 +217,49 @@ export default function TopicDetail() {
         </div>
       </div>
 
-      <div className="mt-5 grid gap-3 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-6">
-        <SummaryStat
-          icon={<Gauge size={18} />}
-          label="掌握度"
-          value={masteryScore != null ? `${masteryScore}/100` : "--"}
-          hint={mastery.notes || "暂无掌握度说明"}
-          accentClassName="text-primary"
-          panelClassName="bg-[linear-gradient(135deg,rgba(245,158,11,0.12),rgba(245,158,11,0.03))]"
-        />
-        <SummaryStat
-          icon={<Target size={18} />}
-          label="训练次数"
-          value={sessions.length}
-          hint="该领域累计"
-          accentClassName="text-text"
-        />
-        <SummaryStat
-          icon={<TrendingUp size={18} />}
-          label="最近均分"
-          value={latestAvg != null ? `${latestAvg}/10` : "--"}
-          hint={latestSession?.created_at ? formatShortDate(latestSession.created_at) : "暂无评分"}
-          accentClassName={getScoreTextClass(latestAvg)}
-        />
-        <SummaryStat
-          icon={<Sparkles size={18} />}
-          label="趋势变化"
-          value={formatDelta(trendDelta)}
-          hint={trendDelta == null ? "至少需要 2 次训练" : "相比上一条评分记录"}
-          accentClassName={getDeltaClass(trendDelta)}
-        />
-        <SummaryStat
-          icon={<CalendarDays size={18} />}
-          label="已答题数"
-          value={totalAnswered}
-          hint="历史累计"
-          accentClassName="text-text"
-        />
-        <SummaryStat
-          icon={<CircleAlert size={18} />}
-          label="待攻克点"
-          value={recurringWeaknesses.length}
-          hint={recurringWeaknesses.length ? "重复暴露" : "暂未沉淀"}
-          accentClassName={recurringWeaknesses.length ? "text-red" : "text-text"}
-        />
-      </div>
+      <Card className="mt-5">
+        <dl className="grid grid-cols-2 gap-y-4 py-4 sm:grid-cols-4 sm:divide-x sm:divide-border">
+          <div className="px-4 md:px-6">
+            <dt className="text-xs font-medium text-dim">掌握度</dt>
+            <dd className="mt-1 text-xl font-semibold tabular-nums">
+              {masteryScore != null ? `${masteryScore}/100` : "—"}
+            </dd>
+          </div>
+          <div className="px-4 md:px-6">
+            <dt className="text-xs font-medium text-dim">训练次数</dt>
+            <dd className="mt-1 flex flex-wrap items-baseline gap-x-2 tabular-nums">
+              <span className="text-xl font-semibold">{sessions.length}</span>
+              <span className="text-xs text-dim">已答 {totalAnswered} 题</span>
+            </dd>
+          </div>
+          <div className="px-4 md:px-6">
+            <dt className="text-xs font-medium text-dim">最近均分</dt>
+            <dd className="mt-1 flex flex-wrap items-baseline gap-x-2 tabular-nums">
+              <span className={cn("text-xl font-semibold", getScoreTextClass(latestAvg))}>
+                {latestAvg != null ? `${latestAvg}/10` : "—"}
+              </span>
+              {trendDelta != null && (
+                <span className={cn("text-xs font-medium", getDeltaClass(trendDelta))}>
+                  较上次 {formatDelta(trendDelta)}
+                </span>
+              )}
+            </dd>
+          </div>
+          <div className="px-4 md:px-6">
+            <dt className="text-xs font-medium text-dim">待攻克点</dt>
+            <dd className={cn("mt-1 text-xl font-semibold tabular-nums", recurringWeaknesses.length > 0 && "text-red")}>
+              {recurringWeaknesses.length}
+            </dd>
+          </div>
+        </dl>
+      </Card>
 
       <div className="mt-5 grid gap-4 xl:grid-cols-[minmax(0,1.24fr)_minmax(340px,0.86fr)] 2xl:grid-cols-[minmax(0,1.32fr)_minmax(380px,0.82fr)]">
         <div className="space-y-4">
           <WorkbenchPanel
             icon={<CalendarDays size={18} />}
             title="训练时间线"
-            caption="这里直接看每次训练的结论、答题量和高低分题，不再只给日期列表。"
-            action={(
-              <Badge variant="outline" className="rounded-full px-3 py-1 text-[11px]">
-                最新记录在上
-              </Badge>
-            )}
+            caption="按时间倒序展示本领域训练与复盘"
           >
             {sessionsDesc.length === 0 ? (
               <DashboardEmpty message="该领域暂无训练记录。" />
@@ -304,16 +278,16 @@ export default function TopicDetail() {
           </WorkbenchPanel>
 
           <WorkbenchPanel
-            icon={<Sparkles size={18} />}
-            title="训练回顾拆解"
-            caption="AI 回顾先拆成模块化信息块，再决定要不要展开全文。"
+            icon={<Target size={18} />}
+            title="训练回顾"
+            caption="按模块汇总本领域阶段表现"
           >
             {visibleSections.length > 0 ? (
               <div className="space-y-3">
                 {visibleSections.map((section, index) => (
                   <div
                     key={`${section.title}-${index}`}
-                    className="rounded-[22px] border border-border/80 bg-background/70 p-4"
+                    className="rounded-lg border border-border/80 bg-card p-4"
                   >
                     <div className="text-sm font-semibold text-text">{section.title}</div>
                     <div className="md-content mt-2 text-sm leading-6 text-text">
@@ -324,7 +298,7 @@ export default function TopicDetail() {
               </div>
             ) : (
               <DashboardEmpty
-                message={sessions.length === 0 ? "还没有训练数据可拆解。" : "先生成一次领域回顾，这里会自动拆成模块。"}
+                message={sessions.length === 0 ? "暂无训练数据。" : "生成回顾后可查看本领域的阶段表现。"}
                 action={sessions.length > 0 ? (
                   <Button variant="outline" onClick={handleGenerate} disabled={generating}>
                     {generating ? "生成中..." : "生成回顾"}
@@ -339,48 +313,33 @@ export default function TopicDetail() {
           <WorkbenchPanel
             icon={<Gauge size={18} />}
             title="当前诊断"
-            caption="把掌握度、最近表现和当前动作集中放在一处。"
           >
-            <div className="space-y-3">
-              <InsightBlock
-                title="掌握度判断"
-                value={masteryScore != null ? `${masteryScore}/100` : "暂无评分"}
-                body={diagnosisText}
-              />
-              <InsightBlock
-                title="最新训练结论"
-                value={latestAvg != null ? `${latestAvg}/10` : "--"}
-                body={latestSummary || "最近一次训练还没有结构化总结。"}
-              />
-              <InsightBlock
-                title="当前动作"
-                body={actionText}
-                tone="accent"
-              />
+            <div className="space-y-4">
+              <InsightBlock title="阶段判断" body={diagnosisText} />
+              <InsightBlock title="最近训练总结" body={latestSummary || "最近一次训练还没有总结。"} />
+              <InsightBlock title="下一步建议" body={actionText} />
             </div>
           </WorkbenchPanel>
 
           <WorkbenchPanel
             icon={<CircleAlert size={18} />}
             title="持续薄弱点"
-            caption="优先看重复暴露的问题，而不是只看最近一次失分。"
           >
             <SignalList
               items={recurringWeaknesses}
               tone="red"
-              emptyText="还没有沉淀出重复暴露的问题。"
+              emptyText="暂无反复出现的薄弱点。"
             />
           </WorkbenchPanel>
 
           <WorkbenchPanel
             icon={<Trophy size={18} />}
             title="稳定优势"
-            caption="这些点已经形成正向信号，下一轮训练别把它们丢掉。"
           >
             <SignalList
               items={recurringStrengths}
               tone="green"
-              emptyText="还没有形成稳定优势信号。"
+              emptyText="暂无稳定优势。"
             />
           </WorkbenchPanel>
         </div>
@@ -398,45 +357,16 @@ export default function TopicDetail() {
   );
 }
 
-function SummaryStat({ icon, label, value, hint, accentClassName, panelClassName }) {
+function WorkbenchPanel({ icon, title, caption, children }) {
   return (
-    <Card className={cn("rounded-[24px] border-border/80 bg-card/88", panelClassName)}>
-      <CardContent className="p-4">
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <div className="text-[11px] font-medium uppercase tracking-[0.16em] text-dim/80">{label}</div>
-            <div className={cn("mt-2 text-2xl font-semibold tracking-tight tabular-nums", accentClassName)}>
-              {value}
-            </div>
-          </div>
-
-          <div className="rounded-2xl border border-border/80 bg-background/70 p-2.5 text-dim">
-            {icon}
-          </div>
-        </div>
-
-        <div className="mt-3 text-sm leading-6 text-dim">{hint}</div>
-      </CardContent>
-    </Card>
-  );
-}
-
-function WorkbenchPanel({ icon, title, caption, action, children }) {
-  return (
-    <Card className="rounded-[28px] border-border/80 bg-card/88">
+    <Card>
       <CardContent className="p-5 md:p-6">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="min-w-0">
-            <div className="flex items-center gap-2 text-base font-semibold text-text">
-              <span className="text-dim">{icon}</span>
-              <span>{title}</span>
-            </div>
-            {caption && <div className="mt-1 text-sm leading-6 text-dim">{caption}</div>}
-          </div>
-          {action}
-        </div>
-
-        <div className="mt-5">{children}</div>
+        <h2 className="flex items-center gap-2 text-base font-semibold text-text">
+          <span className="text-dim">{icon}</span>
+          {title}
+        </h2>
+        {caption && <p className="mt-1 text-sm leading-6 text-dim">{caption}</p>}
+        <div className="mt-4">{children}</div>
       </CardContent>
     </Card>
   );
@@ -453,7 +383,12 @@ function SessionTimelineCard({ session, index, onOpen }) {
 
   return (
     <Card
-      className="group cursor-pointer rounded-[24px] border-border/75 bg-card/92 transition-all hover:border-primary/35 hover:shadow-sm"
+      className="group cursor-pointer transition-colors hover:border-primary/35 focus-visible:ring-2 focus-visible:ring-primary"
+      role="link"
+      tabIndex={0}
+      onKeyDown={(event) => {
+        if (event.key === "Enter") onOpen();
+      }}
       onClick={onOpen}
     >
       <CardContent className="p-4 md:p-5">
@@ -494,18 +429,11 @@ function SessionTimelineCard({ session, index, onOpen }) {
   );
 }
 
-function InsightBlock({ title, value, body, tone = "default" }) {
-  const toneClass = tone === "accent"
-    ? "border-primary/20 bg-primary/8"
-    : "border-border/80 bg-background/70";
-
+function InsightBlock({ title, body }) {
   return (
-    <div className={cn("rounded-[22px] border p-4", toneClass)}>
-      <div className="flex items-start justify-between gap-3">
-        <div className="text-sm font-semibold text-text">{title}</div>
-        {value && <div className="text-sm font-semibold tabular-nums text-primary">{value}</div>}
-      </div>
-      <div className="mt-2 text-sm leading-6 text-text">{body}</div>
+    <div>
+      <h3 className="text-xs font-medium text-dim">{title}</h3>
+      <p className="mt-1 text-sm leading-6 text-text">{body}</p>
     </div>
   );
 }
@@ -523,7 +451,7 @@ function SignalList({ items, tone, emptyText }) {
   return (
     <div className="space-y-2.5">
       {items.map((item) => (
-        <div key={item.point} className={cn("rounded-[22px] border p-4", cardClass)}>
+        <div key={item.point} className={cn("rounded-lg border p-4", cardClass)}>
           <div className="flex items-start justify-between gap-3">
             <div className="text-sm leading-6 text-text">{item.point}</div>
             <Badge variant={badgeVariant} className="shrink-0">
@@ -531,7 +459,7 @@ function SignalList({ items, tone, emptyText }) {
             </Badge>
           </div>
           {item.lastSeen && (
-            <div className="mt-2 text-xs text-dim">最近信号 {formatShortDate(item.lastSeen)}</div>
+            <div className="mt-2 text-xs text-dim">最近出现 {formatShortDate(item.lastSeen)}</div>
           )}
         </div>
       ))}
@@ -544,7 +472,7 @@ function SignalChip({ label, tone = "default" }) {
     ? "border-green/20 bg-green/8 text-green"
     : tone === "red"
       ? "border-red/20 bg-red/8 text-red"
-      : "border-border/80 bg-background/70 text-dim";
+      : "border-border/80 bg-card text-dim";
 
   return (
     <span className={cn("rounded-full border px-2.5 py-1", className)}>
@@ -556,7 +484,7 @@ function SignalChip({ label, tone = "default" }) {
 function DashboardEmpty({ message, action, compact = false }) {
   return (
     <div className={cn(
-      "rounded-[24px] border border-dashed border-border/80 bg-background/45 text-center text-dim",
+      "rounded-lg border border-dashed border-border/80 bg-card text-center text-dim",
       compact ? "px-4 py-6" : "px-5 py-10"
     )}>
       <div className="text-sm leading-6">{message}</div>
@@ -570,7 +498,7 @@ function FullRetrospectiveModal({ open, retrospective, sectionCount, updatedAt, 
 
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!next) onClose(); }}>
-      <DialogContent className="flex max-h-[88vh] w-[calc(100vw-2rem)] max-w-5xl flex-col gap-0 overflow-hidden rounded-[28px] p-0">
+      <DialogContent className="flex max-h-[88vh] w-[calc(100vw-2rem)] max-w-5xl flex-col gap-0 overflow-hidden rounded-xl p-0">
         <DialogHeader className="border-b border-border/70 px-5 py-4 pr-12 md:px-6">
           <DialogTitle>{topicName} 完整回顾原文</DialogTitle>
           <DialogDescription className="flex flex-wrap gap-x-4 gap-y-1">

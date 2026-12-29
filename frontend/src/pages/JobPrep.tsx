@@ -13,7 +13,6 @@ import { getResumeStatus } from "../api/resume";
 import { getHistory, getResumableSession, previewJobPrep, startJobPrep } from "../api/sessions";
 import { errorMessage } from "@/lib/errorMessage";
 import { statusToneClasses, type StatusTone } from "@/lib/statusTone";
-import { HintChip, StepRow } from "@/components/WorkflowPrimitives";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -62,6 +61,12 @@ function loadDraft(key: string | null): Partial<JobPrepDraft> {
     return raw ? sanitizeJobPrepDraft(JSON.parse(raw)) as Partial<JobPrepDraft> : {};
   } catch { return {}; }
 }
+
+const PRIORITY_LABELS: Record<string, string> = {
+  high: "高优",
+  medium: "中优",
+  low: "低优",
+};
 
 function priorityVariant(priority?: string): "destructive" | "blue" | "secondary" {
   if (priority === "high") return "destructive";
@@ -256,7 +261,7 @@ function JobPrepWorkspace({ embedded, draftKey, savedSessionId }: JobPrepProps &
           </div>
         </div>
         {!savedSessionId && recent.length > 0 && <div className="flex flex-wrap gap-2" aria-label="最近的岗位备面">
-          {recent.map((session) => <Link key={session.session_id} className="rounded-xl border border-border px-3 py-2 text-sm hover:bg-hover" to={session.status === "prepared" ? `/mock-interview?mode=targeted&session=${encodeURIComponent(session.session_id)}` : session.status === "reviewed" ? `/review/${session.session_id}` : `/interview/${session.session_id}`}>
+          {recent.map((session) => <Link key={session.session_id} className="rounded-lg border border-border px-3 py-2 text-sm hover:bg-hover" to={session.status === "prepared" ? `/mock-interview?mode=targeted&session=${encodeURIComponent(session.session_id)}` : session.status === "reviewed" ? `/review/${session.session_id}` : `/interview/${session.session_id}`}>
             {String(session.meta.position || "JD 备面")} · {session.status === "prepared" ? "待开始训练" : session.status === "reviewed" ? "查看复盘" : "继续训练"}
           </Link>)}
         </div>}
@@ -264,11 +269,11 @@ function JobPrepWorkspace({ embedded, draftKey, savedSessionId }: JobPrepProps &
       <fieldset disabled={restoring || !restored || previewing || starting} className="contents">
       <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_340px]">
         <div className="space-y-5">
-          <Card className="overflow-hidden border-border/80 bg-card/70 shadow-sm">
+          <Card>
             <CardContent className="p-5 md:p-6 xl:p-7">
               <div className="flex flex-col gap-5">
                 <div className="flex items-start gap-3 border-b border-border/70 pb-5">
-                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
                     <BriefcaseBusiness size={18} />
                   </div>
                   <div>
@@ -281,9 +286,10 @@ function JobPrepWorkspace({ embedded, draftKey, savedSessionId }: JobPrepProps &
 
                 <div className="grid gap-4 md:grid-cols-2">
                   <div className="space-y-2">
-                    <Label className="text-[13px] font-semibold text-text">公司</Label>
+                    <Label htmlFor="job-prep-company">公司</Label>
                     <Input
-                      className="h-11 rounded-xl bg-background/55"
+                      id="job-prep-company"
+                      className="h-10"
                       placeholder="例：字节跳动"
                       value={company}
                       onChange={(event) => setCompany(event.target.value)}
@@ -291,9 +297,10 @@ function JobPrepWorkspace({ embedded, draftKey, savedSessionId }: JobPrepProps &
                   </div>
 
                   <div className="space-y-2">
-                    <Label className="text-[13px] font-semibold text-text">目标岗位</Label>
+                    <Label htmlFor="job-prep-position">目标岗位</Label>
                     <Input
-                      className="h-11 rounded-xl bg-background/55"
+                      id="job-prep-position"
+                      className="h-10"
                       placeholder="例：AI 后台开发实习生"
                       value={position}
                       onChange={(event) => setPosition(event.target.value)}
@@ -302,33 +309,24 @@ function JobPrepWorkspace({ embedded, draftKey, savedSessionId }: JobPrepProps &
                 </div>
 
                 <div className="border-t border-border/60 pt-5">
-                  <div className="mb-2.5 flex flex-col gap-2 md:flex-row md:items-end md:justify-between">
-                    <div>
-                      <div className="text-[13px] font-semibold text-text">目标岗位 JD</div>
-                      <div className="mt-1 text-[12px] leading-5 text-dim">
-                        保留完整职责、要求、业务背景、技术栈和加分项。
-                      </div>
-                    </div>
-                    <div className="text-[11px] tabular-nums text-dim">
-                      {charCount} 字
-                    </div>
+                  <div className="mb-2 flex items-center justify-between gap-2">
+                    <Label htmlFor="job-prep-jd">目标岗位 JD</Label>
+                    <span className="text-xs tabular-nums text-dim">{charCount} 字</span>
                   </div>
-
                   <Textarea
-                    className="min-h-[260px] resize-y rounded-2xl border-border/70 bg-background/55 px-4 py-3.5 text-[14px] leading-6 md:min-h-[300px]"
-                    placeholder="粘贴完整 JD。优先保留职责、任职要求、加分项、业务背景和技术栈。"
+                    id="job-prep-jd"
+                    aria-describedby="job-prep-jd-hint"
+                    className="min-h-[260px] resize-y rounded-lg leading-6 md:min-h-[300px]"
+                    placeholder="粘贴完整 JD，包含业务背景和加分项。"
                     value={jdText}
                     onChange={(event) => setJdText(event.target.value)}
                   />
-
-                  <div className="mt-3 grid gap-2 md:grid-cols-3">
-                    <HintChip title="至少 50 字" description="内容太短无法有效拆解" />
-                    <HintChip title="保留原始措辞" description="岗位关键词影响追问" />
-                    <HintChip title="职责要求完整" description="分析会更接近真实面试" />
-                  </div>
+                  <p id="job-prep-jd-hint" className="mt-2 text-xs leading-5 text-dim">
+                    至少 50 字，保留岗位职责、任职要求与技术栈分析会更准确。
+                  </p>
                 </div>
 
-                <Card className="border-border/75 bg-background/35 shadow-none">
+                <Card className="rounded-lg shadow-none">
                   <CardContent className="p-4">
                     <label className={cn("flex items-start gap-3", !resumeReady && "opacity-75")}>
                       <input
@@ -364,114 +362,59 @@ function JobPrepWorkspace({ embedded, draftKey, savedSessionId }: JobPrepProps &
           </Card>
 
           {error && (
-            <div className="rounded-2xl border border-red/20 bg-red/10 px-4 py-3 text-sm text-red">
+            <div className="rounded-lg border border-red/20 bg-red/10 px-4 py-3 text-sm text-red">
               {error}
             </div>
           )}
 
           {previewStale && (
-            <div className="rounded-2xl border border-amber-500/20 bg-amber-500/10 px-4 py-3 text-sm text-amber-300">
+            <div className="rounded-lg border border-amber-500/20 bg-amber-500/10 px-4 py-3 text-sm text-amber-700 dark:text-amber-300">
               你修改了 JD 或岗位信息，当前分析已经过时。重新分析后再开始训练。
             </div>
           )}
         </div>
 
-        <div className="space-y-5 xl:sticky xl:top-6 xl:self-start">
-          <Card className="overflow-hidden border-primary/20 bg-[radial-gradient(circle_at_top_left,rgba(245,158,11,0.11),transparent_38%),linear-gradient(180deg,rgba(255,255,255,0.98),rgba(248,248,248,0.94))] shadow-sm dark:bg-[radial-gradient(circle_at_top_left,rgba(245,158,11,0.12),transparent_38%),linear-gradient(180deg,rgba(24,24,27,0.98),rgba(20,20,22,0.96))]">
-            <CardContent className="p-5">
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <div className="text-[11px] font-semibold uppercase tracking-[0.16em] text-dim/70">岗位备面</div>
-                  <div className="mt-1 text-lg font-semibold">训练准备</div>
-                  <div className="mt-1 text-[11px] text-dim">{status.hint}</div>
-                </div>
-                <div className={cn("shrink-0 whitespace-nowrap rounded-full border px-2.5 py-1 text-[12px]", statusToneClasses(status.tone))}>
-                  {status.label}
-                </div>
-              </div>
-
-              <div className="mt-4 space-y-3">
-                <StepRow
-                  index="01"
-                  title="整理岗位信息"
-                  description={charCount >= 50 ? "JD 内容已达到分析要求" : "先把 JD 补到至少 50 字"}
-                  done={charCount >= 50}
-                />
-                <StepRow
-                  index="02"
-                  title="生成岗位拆解"
-                  description={preview ? "考察点与提问方向已生成" : "提取岗位重点与简历匹配度"}
-                  done={!!preview}
-                  active={!preview}
-                />
-                <StepRow
-                  index="03"
-                  title="开始定向训练"
-                  description={canStart ? "分析有效，可以进入训练" : "完成分析后即可开始"}
-                  done={canStart}
-                  active={!!preview && !canStart}
-                />
-              </div>
-
-              <div className="mt-5 grid grid-cols-2 gap-2">
-                <MiniMetric label="JD 长度" value={charCount} />
-                <MiniMetric label="简历联动" value={resumeEnabled ? "开启" : "关闭"} />
-                <MiniMetric label="考察点" value={focusCount} />
-                <MiniMetric label="提问组" value={questionGroupCount} />
-              </div>
-
-              <div className="mt-5 space-y-3">
-                <Button
-                  variant="gradient"
-                  size="lg"
-                  className="h-12 w-full rounded-xl"
-                  disabled={!canPreview}
-                  onClick={handlePreview}
-                >
-                  {previewing ? (
-                    <>
-                      <Loader2 size={18} className="animate-spin" />
-                      分析中...
-                    </>
-                  ) : (
-                    <>
-                      <Sparkles size={18} />
-                      {preview ? "重新分析并保存新方案" : "分析并保存方案"}
-                    </>
-                  )}
-                </Button>
-
-                <Button
-                  variant={canStart ? "gradient" : "outline"}
-                  size="lg"
-                  className="h-12 w-full rounded-xl"
-                  disabled={!canStart}
-                  onClick={handleStart}
-                >
-                  {starting ? (
-                    <>
-                      <Loader2 size={18} className="animate-spin" />
-                      初始化中...
-                    </>
-                  ) : (
-                    savedStatus === "prepared" ? "开始定向训练" : savedStatus === "reviewed" ? "查看复盘" : "继续训练"
-                  )}
-                </Button>
-
-              </div>
-            </CardContent>
-          </Card>
-        </div>
+        <Card className="self-start xl:sticky xl:top-6">
+          <CardContent className="space-y-3 p-5">
+            <div role="status" className="flex items-center gap-2 text-[13px] text-dim">
+              <span className={cn("shrink-0 rounded-full border px-2.5 py-1 text-xs", statusToneClasses(status.tone))}>
+                {status.label}
+              </span>
+              {status.hint}
+            </div>
+            {(canStart || starting) && (
+              <Button className="w-full" disabled={!canStart} onClick={handleStart}>
+                {starting ? (
+                  <><Loader2 className="animate-spin" /> 初始化中…</>
+                ) : (
+                  savedStatus === "prepared" ? "开始定向训练" : savedStatus === "reviewed" ? "查看复盘" : "继续训练"
+                )}
+              </Button>
+            )}
+            <Button
+              variant={canStart || starting ? "outline" : "default"}
+              className="w-full"
+              disabled={!canPreview}
+              onClick={handlePreview}
+            >
+              {previewing ? (
+                <><Loader2 className="animate-spin" /> 分析中…</>
+              ) : (
+                preview ? "重新分析并保存新方案" : "分析并保存方案"
+              )}
+            </Button>
+          </CardContent>
+        </Card>
       </div>
 
       {preview ? (
         <div className="mt-6 space-y-5">
-          <Card className="overflow-hidden border-primary/15 bg-[radial-gradient(circle_at_top_left,rgba(59,130,246,0.08),transparent_30%),linear-gradient(135deg,rgba(255,255,255,0.98),rgba(242,246,255,0.92))] dark:bg-[radial-gradient(circle_at_top_left,rgba(59,130,246,0.12),transparent_30%),linear-gradient(135deg,rgba(24,24,27,0.98),rgba(30,41,59,0.84))]">
+          <Card>
             <CardContent className="p-5 md:p-6 xl:p-7">
               <div className="flex flex-col gap-5 xl:flex-row xl:items-start xl:justify-between">
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
-                    <BriefcaseBusiness size={18} className="text-blue-400" />
+                    <BriefcaseBusiness size={18} className="text-blue-600 dark:text-blue-400" />
                     <div className="text-xl font-semibold">
                       {preview.company ? `${preview.company} · ` : ""}{preview.position || "目标岗位"}
                     </div>
@@ -484,16 +427,14 @@ function JobPrepWorkspace({ embedded, draftKey, savedSessionId }: JobPrepProps &
                   </div>
                 </div>
 
-                <div className="grid min-w-[240px] gap-2 sm:grid-cols-3 xl:grid-cols-1">
-                  <ResultTag label="考察点" value={focusCount} />
-                  <ResultTag label="补强项" value={priorityCount + (preview.resume_alignment?.risk_gaps?.length || 0)} />
-                  <ResultTag label="提问组" value={questionGroupCount} />
+                <div className="shrink-0 text-xs tabular-nums text-dim">
+                  {focusCount} 个考察点 · {priorityCount + (preview.resume_alignment?.risk_gaps?.length || 0)} 个补强项 · {questionGroupCount} 组提问
                 </div>
               </div>
 
               {preview.resume_alignment?.fit_assessment && (
-                <div className="mt-5 rounded-2xl border border-blue-500/20 bg-blue-500/8 px-4 py-3 text-sm leading-7 text-blue-100">
-                  <div className="mb-1 text-[13px] font-semibold text-blue-300">岗位匹配判断</div>
+                <div className="mt-5 rounded-lg border border-blue-500/20 bg-blue-500/8 px-4 py-3 text-sm leading-7 text-text">
+                  <div className="mb-1 text-[13px] font-semibold text-blue-600 dark:text-blue-400">岗位匹配判断</div>
                   {preview.resume_alignment.fit_assessment}
                 </div>
               )}
@@ -501,15 +442,17 @@ function JobPrepWorkspace({ embedded, draftKey, savedSessionId }: JobPrepProps &
           </Card>
 
           <div className="grid gap-5 xl:grid-cols-2">
-            <Card className="border-border/80">
+            <Card>
               <CardContent className="p-5 md:p-6">
                 <SectionTitle icon={<Target size={17} className="text-primary" />} title="核心考察点" />
                 <div className="mt-4 space-y-3">
                   {(preview.focus_areas || []).map((item, index) => (
-                    <div key={`${item.area}-${index}`} className="rounded-2xl border border-border/75 bg-card/75 px-4 py-3">
+                    <div key={`${item.area}-${index}`} className="rounded-lg border border-border px-4 py-3">
                       <div className="flex items-center justify-between gap-3">
                         <div className="text-sm font-semibold">{item.area}</div>
-                        <Badge variant={priorityVariant(item.priority)}>{item.priority || "normal"}</Badge>
+                        <Badge variant={priorityVariant(item.priority)}>
+                          {(item.priority && PRIORITY_LABELS[item.priority]) || item.priority || "常规"}
+                        </Badge>
                       </div>
                       <div className="mt-2 text-[13px] leading-6 text-dim">{item.reason}</div>
                     </div>
@@ -518,17 +461,17 @@ function JobPrepWorkspace({ embedded, draftKey, savedSessionId }: JobPrepProps &
               </CardContent>
             </Card>
 
-            <Card className="border-border/80">
+            <Card>
               <CardContent className="p-5 md:p-6">
                 <SectionTitle icon={<ShieldAlert size={17} className="text-red" />} title="面试前优先补强" />
                 <div className="mt-4 space-y-3">
                   {(preview.prep_priorities || []).map((item, index) => (
-                    <div key={`${item}-${index}`} className="rounded-2xl border border-red/15 bg-red/8 px-4 py-3 text-sm leading-7">
+                    <div key={`${item}-${index}`} className="rounded-lg border border-red/15 bg-red/8 px-4 py-3 text-sm leading-7">
                       {item}
                     </div>
                   ))}
                   {preview.resume_alignment?.risk_gaps?.map((item, index) => (
-                    <div key={`gap-${index}`} className="rounded-2xl border border-border/70 bg-card/80 px-4 py-3 text-sm leading-7 text-dim">
+                    <div key={`gap-${index}`} className="rounded-lg border border-border px-4 py-3 text-sm leading-7 text-dim">
                       {item}
                     </div>
                   ))}
@@ -538,26 +481,26 @@ function JobPrepWorkspace({ embedded, draftKey, savedSessionId }: JobPrepProps &
           </div>
 
           {((preview.resume_alignment?.matching_evidence?.length || 0) > 0 || (preview.resume_alignment?.recommended_stories?.length || 0) > 0) && (
-            <Card className="border-border/80">
+            <Card>
               <CardContent className="p-5 md:p-6">
                 <SectionTitle icon={<FileText size={17} className="text-green" />} title="简历对位建议" />
                 <div className="mt-4 grid gap-4 lg:grid-cols-2">
-                  <div className="rounded-[24px] border border-green/15 bg-green/8 p-4">
+                  <div className="rounded-lg border border-green/15 bg-green/8 p-4">
                     <div className="text-[13px] font-semibold text-green">你现在能打的点</div>
                     <div className="mt-3 space-y-2">
                       {(preview.resume_alignment?.matching_evidence || []).map((item, index) => (
-                        <div key={`evidence-${index}`} className="rounded-2xl border border-green/15 bg-background/70 px-4 py-3 text-sm leading-7">
+                        <div key={`evidence-${index}`} className="rounded-lg border border-green/15 bg-card px-4 py-3 text-sm leading-7">
                           {item}
                         </div>
                       ))}
                     </div>
                   </div>
 
-                  <div className="rounded-[24px] border border-border/75 bg-card/75 p-4">
+                  <div className="rounded-lg border border-border p-4">
                     <div className="text-[13px] font-semibold text-primary">优先拿来讲的经历</div>
                     <div className="mt-3 space-y-2">
                       {(preview.resume_alignment?.recommended_stories || []).map((item, index) => (
-                        <div key={`story-${index}`} className="rounded-2xl border border-border/70 bg-background/70 px-4 py-3">
+                        <div key={`story-${index}`} className="rounded-lg border border-border/70 bg-card px-4 py-3">
                           <div className="text-sm font-semibold">{item.project}</div>
                           <div className="mt-1 text-[13px] leading-6 text-dim">{item.reason}</div>
                         </div>
@@ -569,17 +512,17 @@ function JobPrepWorkspace({ embedded, draftKey, savedSessionId }: JobPrepProps &
             </Card>
           )}
 
-          <Card className="border-border/80">
+          <Card>
             <CardContent className="p-5 md:p-6">
               <SectionTitle icon={<Sparkles size={17} className="text-primary" />} title="高概率提问方向" />
               <div className="mt-4 grid gap-4 lg:grid-cols-2">
                 {(preview.likely_question_groups || []).map((group, index) => (
-                  <div key={`${group.title}-${index}`} className="rounded-[24px] border border-border/75 bg-card/75 p-4">
+                  <div key={`${group.title}-${index}`} className="rounded-lg border border-border p-4">
                     <div className="text-sm font-semibold">{group.title}</div>
                     <div className="mt-2 text-[13px] leading-6 text-dim">{group.reason}</div>
                     <div className="mt-4 space-y-2">
                       {(group.sample_questions || []).map((question, questionIndex) => (
-                        <div key={`${question}-${questionIndex}`} className="rounded-2xl bg-background/80 px-3.5 py-3 text-sm leading-7">
+                        <div key={`${question}-${questionIndex}`} className="rounded-lg bg-bg px-3.5 py-3 text-sm leading-7">
                           {question}
                         </div>
                       ))}
@@ -591,9 +534,9 @@ function JobPrepWorkspace({ embedded, draftKey, savedSessionId }: JobPrepProps &
           </Card>
         </div>
       ) : (
-        <Card className="mt-6 border-dashed border-border/80 bg-card/55">
+        <Card className="mt-6 border-dashed">
           <CardContent className="p-8 text-center">
-            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-primary/10 text-primary">
+            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-lg bg-primary/10 text-primary">
               <Sparkles size={20} />
             </div>
             <div className="mt-4 text-lg font-semibold">分析结果会在这里展开</div>
@@ -604,24 +547,6 @@ function JobPrepWorkspace({ embedded, draftKey, savedSessionId }: JobPrepProps &
         </Card>
       )}
       </fieldset>
-    </div>
-  );
-}
-
-function MiniMetric({ label, value }: { label: string; value: string | number }) {
-  return (
-    <div className="rounded-2xl border border-border/75 bg-card/75 px-3 py-2.5">
-      <div className="text-[11px] uppercase tracking-[0.16em] text-dim/80">{label}</div>
-      <div className="mt-1 text-lg font-semibold tabular-nums">{value}</div>
-    </div>
-  );
-}
-
-function ResultTag({ label, value }: { label: string; value: string | number }) {
-  return (
-    <div className="rounded-2xl border border-border/75 bg-card/78 px-3 py-2.5">
-      <div className="text-[11px] uppercase tracking-[0.16em] text-dim/80">{label}</div>
-      <div className="mt-1 text-lg font-semibold tabular-nums">{value}</div>
     </div>
   );
 }

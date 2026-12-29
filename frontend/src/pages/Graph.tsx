@@ -6,7 +6,6 @@ import PageHeader from "@/components/PageHeader";
 import GraphCanvas from "./graph/GraphCanvas";
 import GraphFilterBar from "./graph/GraphFilterBar";
 import GraphSidebar from "./graph/GraphSidebar";
-import { GraphHeadlineStats } from "./graph/GraphSummaryPanel";
 import { DEFAULT_FILTERS, EMPTY_GRAPH, filterGraphData, getGraphInsights, getGraphSelection, matchesGraphFilters } from "./graph/graphUtils";
 import type { GraphFilters, GraphNodeId } from "./graph/types";
 import { useGraphResources } from "./graph/useGraphResources";
@@ -21,7 +20,6 @@ export default function Graph() {
   const pageRef = useRef<HTMLDivElement>(null);
   const detailsColumnRef = useRef<HTMLDivElement>(null);
 
-  const { searchQuery, scoreFilter, areaFilter } = filters;
   const focusAreas = useMemo(() => [...new Set(
     graphData?.nodes.map((node) => node.focus_area?.trim()).filter((area): area is string => Boolean(area)),
   )].sort((a, b) => a.localeCompare(b, "zh-CN")), [graphData]);
@@ -29,7 +27,6 @@ export default function Graph() {
   const graphInsights = useMemo(() => getGraphInsights(activeGraph), [activeGraph]);
   const selectionMeta = useMemo(() => getGraphSelection(activeGraph, selectedNodeId), [activeGraph, selectedNodeId]);
   const selectedNode = activeGraph.nodes.find((node) => node.id === selectedNodeId) ?? null;
-  const hasActiveFilters = Boolean(searchQuery.trim() || scoreFilter !== "all" || areaFilter !== "all");
 
   const handleSelectTopic = (topic: string) => {
     setFilters(DEFAULT_FILTERS);
@@ -51,7 +48,11 @@ export default function Graph() {
           icon={<GitFork size={21} />}
           title="题目图谱"
           description="查看专项训练题之间的关联，定位薄弱题并打开复盘。"
-          actions={<GraphHeadlineStats topicCount={Object.keys(topics).length} graphInsights={graphInsights} selectedTopic={selectedTopic} />}
+          actions={(
+            <span className="text-[13px] tabular-nums text-dim">
+              {Object.keys(topics).length} 领域 · {graphInsights.nodeCount} 节点 · {graphInsights.linkCount} 连接
+            </span>
+          )}
         />
         {topicsError ? (
           <ErrorState className="mt-4" title="领域加载失败" message={topicsError} onRetry={retryTopics} />
@@ -90,10 +91,6 @@ export default function Graph() {
             relatedNodes={selectionMeta.relatedNodes}
             zoomLevel={zoomLevel}
             graphInsights={graphInsights}
-            selectedTopicInfo={selectedTopic ? topics[selectedTopic] : null}
-            scoreFilter={scoreFilter}
-            areaFilter={areaFilter}
-            hasActiveFilters={hasActiveFilters}
             onClear={() => setSelectedNodeId(null)}
           />
         </div>

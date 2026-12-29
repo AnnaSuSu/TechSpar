@@ -12,6 +12,9 @@ import { cn } from "@/lib/utils";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 
+const RISK_LABELS = { danger: "高危", warning: "注意", caution: "注意" };
+const WEIGHT_LABELS = { core: "核心", preferred: "加分" };
+
 export default function PrepResultCards({ status }) {
   const fitReport = status.fit_report || {};
   const riskMap = status.risk_map || [];
@@ -31,10 +34,10 @@ export default function PrepResultCards({ status }) {
 
   return (
     <>
-      <Card className="copilot-fade-up overflow-hidden border-primary/25 bg-[radial-gradient(ellipse_at_top_left,rgba(59,130,246,0.16),transparent_50%),linear-gradient(160deg,rgba(255,255,255,0.99),rgba(228,238,255,0.92))] dark:bg-[radial-gradient(ellipse_at_top_left,rgba(59,130,246,0.22),transparent_50%),linear-gradient(160deg,rgba(20,20,28,0.99),rgba(24,32,50,0.92))]">
-        <CardContent className="p-5 md:p-7 xl:p-8">
+      <Card className="copilot-fade-up">
+        <CardContent className="p-5 md:p-6">
           <div className="flex flex-wrap items-center gap-3 mb-5">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-primary/15 text-primary">
+            <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-primary/15 text-primary">
               <Brain size={20} />
             </div>
             <span className="text-xl font-bold tracking-tight">
@@ -43,7 +46,7 @@ export default function PrepResultCards({ status }) {
                 : jdAnalysis.role_title || "面试准备完成"}
             </span>
             <Badge
-              variant={fitReport.overall_fit >= 0.7 ? "green" : fitReport.overall_fit >= 0.5 ? "blue" : "destructive"}
+              variant={fitReport.overall_fit >= 0.7 ? "success" : fitReport.overall_fit >= 0.5 ? "blue" : "destructive"}
               className="text-xs px-3 py-1"
             >
               匹配度 {Math.round((fitReport.overall_fit || 0) * 100)}%
@@ -55,23 +58,23 @@ export default function PrepResultCards({ status }) {
             )}
           </div>
 
-          <div className="grid gap-4 xl:grid-cols-2">
+          <div className={cn("grid gap-4", fitReport.coach_brief && status.risk_summary && "xl:grid-cols-2")}>
             {fitReport.coach_brief && (
-              <div className="copilot-fade-up copilot-stagger-1 rounded-2xl border-2 border-primary/20 bg-gradient-to-br from-primary/8 to-primary/4 px-5 py-4 shadow-sm">
+              <div className="copilot-fade-up copilot-stagger-1 rounded-lg border border-border bg-card p-4">
                 <div className="flex items-center gap-2 mb-2.5">
                   <Eye size={14} className="text-primary/70" />
-                  <span className="text-[11px] font-semibold uppercase tracking-[0.15em] text-primary/70">你需要知道</span>
+                  <span className="text-[13px] font-medium text-text">你需要知道</span>
                 </div>
-                <div className="text-[15px] leading-8 text-text/95">{fitReport.coach_brief}</div>
+                <div className="text-sm leading-7 text-text">{fitReport.coach_brief}</div>
               </div>
             )}
             {status.risk_summary && (
-              <div className="copilot-fade-up copilot-stagger-2 copilot-danger-glow rounded-2xl border-2 border-red/25 bg-gradient-to-br from-red/10 to-red/5 px-5 py-4">
+              <div className="copilot-fade-up copilot-stagger-2 rounded-lg border border-border bg-card p-4">
                 <div className="flex items-center gap-2 mb-2.5">
                   <ShieldAlert size={14} className="text-red/80" />
-                  <span className="text-[11px] font-semibold uppercase tracking-[0.15em] text-red/80">高危区域</span>
+                  <span className="text-[13px] font-medium text-red">高危区域</span>
                 </div>
-                <div className="text-[15px] leading-8 text-text/95">{status.risk_summary}</div>
+                <div className="text-sm leading-7 text-text">{status.risk_summary}</div>
               </div>
             )}
           </div>
@@ -79,30 +82,30 @@ export default function PrepResultCards({ status }) {
       </Card>
 
       {(companyReport.interviewer_mindset || companyReport.main_business || companyReport.how_to_reference) && (
-        <Card className="copilot-fade-up copilot-stagger-2 border-blue-500/15 bg-gradient-to-r from-blue-500/3 to-transparent">
+        <Card className="copilot-fade-up copilot-stagger-2">
           <CardContent className="p-5 md:p-6">
             <div className="flex items-center gap-2 mb-4">
-              <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-500/12 text-blue-400">
+              <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-500/12 text-blue-600 dark:text-blue-400">
                 <Building2 size={16} />
               </div>
               <div className="font-semibold">公司情报</div>
             </div>
             <div className="grid gap-5 xl:grid-cols-3">
               {companyReport.main_business && (
-                <div className="rounded-xl border border-border/60 bg-card/60 px-4 py-3">
-                  <div className="text-[11px] font-semibold uppercase tracking-[0.14em] text-blue-400/70 mb-2">主营业务</div>
+                <div className="rounded-lg border border-border px-4 py-3">
+                  <div className="text-xs font-medium text-dim mb-2">主营业务</div>
                   <div className="text-sm leading-7 text-text/90">{companyReport.main_business}</div>
                 </div>
               )}
               {companyReport.interviewer_mindset && (
-                <div className="rounded-xl border border-border/60 bg-card/60 px-4 py-3">
-                  <div className="text-[11px] font-semibold uppercase tracking-[0.14em] text-blue-400/70 mb-2">面试官关注点</div>
+                <div className="rounded-lg border border-border px-4 py-3">
+                  <div className="text-xs font-medium text-dim mb-2">面试官关注点</div>
                   <div className="text-sm leading-7 text-text/90">{companyReport.interviewer_mindset}</div>
                 </div>
               )}
               {companyReport.how_to_reference && (
-                <div className="rounded-xl border border-border/60 bg-card/60 px-4 py-3">
-                  <div className="text-[11px] font-semibold uppercase tracking-[0.14em] text-blue-400/70 mb-2">答题时怎么引用</div>
+                <div className="rounded-lg border border-border px-4 py-3">
+                  <div className="text-xs font-medium text-dim mb-2">答题时怎么引用</div>
                   <div className="text-sm leading-7 text-text/90">{companyReport.how_to_reference}</div>
                 </div>
               )}
@@ -112,7 +115,7 @@ export default function PrepResultCards({ status }) {
       )}
 
       <div className="grid gap-5 xl:grid-cols-2">
-        <Card className="copilot-fade-up copilot-stagger-3 border-green/15 bg-gradient-to-b from-green/3 to-transparent">
+        <Card className="copilot-fade-up copilot-stagger-3">
           <CardContent className="p-5 md:p-6">
             <div className="flex items-center gap-2 mb-4">
               <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-green/12 text-green">
@@ -124,7 +127,7 @@ export default function PrepResultCards({ status }) {
               {highlights.map((item, index) => (
                 <div
                   key={index}
-                  className="copilot-fade-up rounded-2xl border border-green/20 bg-green/8 px-4 py-3 text-sm leading-7"
+                  className="copilot-fade-up rounded-lg border border-green/20 bg-green/8 px-4 py-3 text-sm leading-7"
                   style={{ animationDelay: `${index * 0.06}s` }}
                 >
                   <span className="text-green mr-2">✓</span>
@@ -134,7 +137,7 @@ export default function PrepResultCards({ status }) {
               {gaps.map((item, index) => (
                 <div
                   key={index}
-                  className="copilot-fade-up rounded-2xl border border-amber-500/20 bg-amber-500/8 px-4 py-3 text-sm leading-7"
+                  className="copilot-fade-up rounded-lg border border-amber-500/20 bg-amber-500/8 px-4 py-3 text-sm leading-7"
                   style={{ animationDelay: `${(highlights.length + index) * 0.06}s` }}
                 >
                   <div><span className="text-amber-500 mr-2">△</span>{typeof item === "string" ? item : item.point}</div>
@@ -148,7 +151,7 @@ export default function PrepResultCards({ status }) {
           </CardContent>
         </Card>
 
-        <Card className="copilot-fade-up copilot-stagger-4 border-red/15 bg-gradient-to-b from-red/3 to-transparent">
+        <Card className="copilot-fade-up copilot-stagger-4">
           <CardContent className="p-5 md:p-6">
             <div className="flex items-center gap-2 mb-4">
               <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-red/12 text-red">
@@ -161,28 +164,28 @@ export default function PrepResultCards({ status }) {
                 <div
                   key={index}
                   className={cn(
-                    "copilot-fade-up rounded-2xl border px-4 py-3",
+                    "copilot-fade-up rounded-lg border px-4 py-3",
                     item.risk_level === "danger"
-                      ? "border-red/25 bg-red/10 copilot-danger-glow"
+                      ? "border-red/25 bg-red/10"
                       : "border-amber-500/20 bg-amber-500/8"
                   )}
                   style={{ animationDelay: `${index * 0.08}s` }}
                 >
                   <div className="flex items-center gap-2 mb-1">
                     <Badge variant={item.risk_level === "danger" ? "destructive" : "secondary"} className="text-xs">
-                      {item.risk_level}
+                      {RISK_LABELS[item.risk_level] || item.risk_level || "未标注"}
                     </Badge>
                     <span className="text-sm font-semibold">{item.node_id}</span>
                   </div>
                   <div className="text-[13px] leading-6 text-dim">{item.reason}</div>
                   {item.avoidance_strategy && (
-                    <div className="mt-2 text-[13px] leading-6 text-amber-300/80 font-medium">
+                    <div className="mt-2 text-[13px] leading-6 text-amber-700 dark:text-amber-300 font-medium">
                       {item.avoidance_strategy}
                     </div>
                   )}
                 </div>
               )) : (
-                <div className="rounded-2xl border border-green/20 bg-green/8 px-4 py-3 text-sm text-green flex items-center gap-2">
+                <div className="rounded-lg border border-green/20 bg-green/8 px-4 py-3 text-sm text-green flex items-center gap-2">
                   <CheckCircle2 size={15} /> 未发现高危路径，准备状态良好。
                 </div>
               )}
@@ -192,7 +195,7 @@ export default function PrepResultCards({ status }) {
       </div>
 
       {skills.length > 0 && (
-        <Card className="copilot-fade-up copilot-stagger-4 border-border/80">
+        <Card className="copilot-fade-up copilot-stagger-4">
           <CardContent className="p-5 md:p-6">
             <div className="flex items-center gap-2 mb-4">
               <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary/12 text-primary">
@@ -204,13 +207,13 @@ export default function PrepResultCards({ status }) {
               {skills.map((item, index) => (
                 <div
                   key={index}
-                  className="copilot-fade-up rounded-2xl border border-border/75 bg-card/75 px-4 py-3 hover:border-primary/20 transition-colors"
+                  className="copilot-fade-up rounded-lg border border-border px-4 py-3 hover:border-primary/20 transition-colors"
                   style={{ animationDelay: `${index * 0.04}s` }}
                 >
                   <div className="flex items-center justify-between gap-3">
                     <div className="text-sm font-semibold">{item.skill}</div>
                     <Badge variant={item.weight === "core" ? "blue" : item.weight === "preferred" ? "secondary" : "outline"}>
-                      {item.weight}
+                      {WEIGHT_LABELS[item.weight] || item.weight || "未标注"}
                     </Badge>
                   </div>
                   {item.jd_evidence && <div className="mt-1 text-[13px] leading-6 text-dim">{item.jd_evidence}</div>}

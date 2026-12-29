@@ -167,7 +167,7 @@ export default function GraphCanvas({
       const detailsColumnHeight = detailsColumnRef.current?.getBoundingClientRect().height ?? 0;
       const isTwoColumnLayout = window.matchMedia("(min-width: 1280px)").matches;
 
-      // 双栏布局以右侧“图谱摘要 + 操作提示”整列为高度基准，保证左右底部始终对齐。
+      // 双栏布局参考右侧详情高度，同时保留画布最小高度。
       // 单列布局继续使用宽高比例，避免右侧内容堆叠后把图谱画布异常拉长。
       const height = isTwoColumnLayout && detailsColumnHeight > 0
         ? Math.max(GRAPH_MIN_HEIGHT, detailsColumnHeight)
@@ -484,13 +484,13 @@ export default function GraphCanvas({
   return (
     <Card
       ref={containerRef}
-      className="relative overflow-hidden rounded-[28px] border-border/80 bg-card/86"
+      className="relative overflow-hidden rounded-xl"
       style={{ height: dimensions.height }}
     >
       <CardContent className="relative h-full p-0">
         {selectedTopic && graphHasData && (
           <>
-            <div className="pointer-events-none absolute left-3 top-3 z-10 max-w-[320px] rounded-[20px] border border-border/80 bg-background/82 px-4 py-3 shadow-sm backdrop-blur-sm">
+            <div className="pointer-events-none absolute left-3 top-3 z-10 max-w-[320px] rounded-lg border border-border bg-card/95 px-4 py-3 shadow-sm backdrop-blur-sm">
               <div className="text-sm font-semibold text-text">图例</div>
               <div className="mt-2 space-y-2 text-xs leading-5 text-dim">
                 <div className="flex flex-wrap gap-x-4 gap-y-2">
@@ -512,9 +512,9 @@ export default function GraphCanvas({
             </div>
 
             <div className="absolute right-3 top-3 z-10 flex flex-wrap gap-2">
-              <Button variant="outline" size="sm" onClick={() => handleZoom(0.82)}>缩小</Button>
-              <Button variant="outline" size="sm" onClick={() => handleZoom(1.22)}>放大</Button>
-              <Button variant="outline" size="sm" onClick={handleResetView}>适配视图</Button>
+              <Button variant="outline" size="sm" className="rounded-lg bg-card" onClick={() => handleZoom(0.82)}>缩小</Button>
+              <Button variant="outline" size="sm" className="rounded-lg bg-card" onClick={() => handleZoom(1.22)}>放大</Button>
+              <Button variant="outline" size="sm" className="rounded-lg bg-card" onClick={handleResetView}>适配视图</Button>
             </div>
           </>
         )}
@@ -545,7 +545,7 @@ export default function GraphCanvas({
             title="该领域还没有图谱"
             description="当前还没有可用于建图的已评分专项训练题。先完成几次专项训练，再回来查看关联图谱。"
             action={(
-              <Button variant="gradient" onClick={() => navigate("/")}>
+              <Button variant="gradient" onClick={() => navigate("/topic-drill")}>
                 去开始专项训练
               </Button>
             )}
@@ -610,7 +610,7 @@ export default function GraphCanvas({
         )}
 
         {hoveredPreview && graphHasData && (
-          <div className="pointer-events-none absolute bottom-3 left-3 z-10 max-w-[360px] rounded-[20px] border border-border/80 bg-background/84 px-4 py-3 shadow-lg backdrop-blur-sm">
+          <div className="pointer-events-none absolute bottom-3 left-3 z-10 max-w-[360px] rounded-lg border border-border bg-card/95 px-4 py-3 shadow-lg backdrop-blur-sm">
             <div className="text-sm font-medium leading-6 text-text">{hoveredPreview.question}</div>
             <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-dim">
               <ScorePill score={hoveredPreview.score} size="compact" />
@@ -628,7 +628,7 @@ export default function GraphCanvas({
 function EmptyGraphState({ title, description, action }: { title: string; description: string; action?: ReactNode }) {
   return (
     <div className="flex min-h-[480px] items-center justify-center px-6 py-12">
-      <div className="max-w-md rounded-[26px] border border-dashed border-border/80 bg-background/55 px-6 py-8 text-center">
+      <div className="max-w-md rounded-lg border border-dashed border-border bg-card px-6 py-8 text-center">
         <div className="text-lg font-semibold text-text">{title}</div>
         <div className="mt-2 text-sm leading-6 text-dim">{description}</div>
         {action && <div className="mt-5">{action}</div>}
