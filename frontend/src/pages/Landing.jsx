@@ -13,12 +13,14 @@ import {
   Globe,
   Mic,
   Monitor,
+  Pause,
+  Play,
   Repeat,
   ShieldAlert,
   Terminal,
   TrendingUp,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import useScrollReveal from "@/hooks/useScrollReveal";
 import useTheme from "@/hooks/useTheme";
 import { cn } from "@/lib/utils";
@@ -201,22 +203,50 @@ const MEMORY_LAYERS = [
   },
 ];
 
-const PREVIEW_TABS = [
+const STAGE_ACTS = [
   {
     key: "profile",
-    label: "长期能力画像",
-    summary: "把分散在多次模拟与实战里的错因、掌握度与复习周期聚在同一处。",
+    index: "01",
+    tab: "长期能力画像",
+    titlePrefix: "把每次失分沉淀成",
+    titleAccent: "可追踪的能力画像",
+    summary: "分散在专项训练、简历面试与录音复盘里的错因、掌握度与复习周期，自动汇入同一处。",
   },
   {
     key: "copilot",
-    label: "实时面试 Copilot",
-    summary: "桌面端分离采集面试官与你的语音，提前半步给出追问预测与回答骨架。",
+    index: "02",
+    tab: "实时 Copilot",
+    titlePrefix: "把全部准备带进现场，",
+    titleAccent: "提前半步预测追问",
+    summary: "桌面端分离采集面试官与你的语音，结合历史画像与 JD 策略树，实时给出追问预测与回答骨架。",
   },
   {
     key: "job-prep",
-    label: "JD 定向备面",
-    summary: "把岗位 JD、你的简历和历史薄弱点放到同一张表里，直接产出补强优先级。",
+    index: "03",
+    tab: "JD 作战图",
+    titlePrefix: "把岗位、简历与弱点",
+    titleAccent: "对齐到同一张作战图",
+    summary: "输入目标 JD 后直接标出高危考点、优先拿来讲的项目经历和面试前最该补齐的短板。",
   },
+];
+
+const FRAGMENTED_HABITS = [
+  { title: "每次换新对话，都要重讲简历和项目背景", status: "上下文清零" },
+  { title: "练过的薄弱考点，隔几周在真面试里再次踩坑", status: "原路复发" },
+  { title: "背完八股模板，被追问线上权衡就逻辑散架", status: "表达失焦" },
+  { title: "对着 JD 反复猜题，还是摸不准高危追问路径", status: "重点错位" },
+  { title: "真面试结束后，只剩一句模糊的「没发挥好」", status: "经验流失" },
+];
+
+const MEMORY_RECEIPT_ITEMS = [
+  { topic: "RAG 召回与重排评估", source: "专项训练", delta: "掌握度 +14", tone: "text-primary" },
+  { topic: "订单削峰项目深挖", source: "简历面试", delta: "标记 1 处失焦", tone: "text-green" },
+  { topic: "热点 key 缓存击穿", source: "实时 Copilot", delta: "预警命中", tone: "text-teal" },
+  { topic: "分布式事务最终对账", source: "录音复盘", delta: "写入新错因", tone: "text-orange" },
+  { topic: "Go 调度与 GC 调优", source: "专项训练", delta: "86/100 稳固", tone: "text-green" },
+  { topic: "高并发 SLA 容量估算", source: "表达习惯", delta: "失误 4→2 次", tone: "text-primary" },
+  { topic: "MySQL 隔离级别排障", source: "JD 备面", delta: "锁定 3 道高危", tone: "text-blue-400" },
+  { topic: "SM-2 遗忘曲线调度", source: "到期复习", delta: "3 项已闭环", tone: "text-teal" },
 ];
 
 const landingOverrides = frontendExtension.landing;
@@ -224,28 +254,34 @@ const landingOverrides = frontendExtension.landing;
 const START_MODES = [
   {
     key: "web",
+    step: "01",
     icon: Globe,
     tag: "浏览器即开即用",
     title: "Web 在线体验",
-    desc: "支持专项训练、简历面试、JD 备面、录音复盘、能力画像与模板简历编辑。配置自己的模型 API Key 即可使用。",
+    desc: "覆盖专项训练、简历面试、JD 备面、录音复盘、能力画像与模板简历编辑。配置自己的模型 API Key 即可开练。",
+    highlights: ["专项训练", "简历面试", "JD 备面", "录音复盘"],
     actionLabel: "进入在线体验",
     internalTo: "/login",
   },
   {
     key: "desktop",
+    step: "02",
     icon: Monitor,
     tag: "macOS / Windows",
     title: "Electron 桌面客户端",
     desc: "内置本地后端与双路音频采集（麦克风 + 系统会议音频），用于开启完整的实时面试 Copilot 与声纹区分。",
+    highlights: ["系统音频 + 麦克风", "声纹区分", "实时追问预测"],
     actionLabel: "下载桌面安装包",
     href: RELEASES_URL,
   },
   {
     key: "self-host",
+    step: "03",
     icon: Terminal,
     tag: "Docker / Bun 开源",
     title: "自行部署与数据掌控",
     desc: "前后端完整开源，一条 Docker Compose 命令即可跑在自己机器上；所有训练数据支持随时归档导出与迁移。",
+    highlights: ["Docker Compose", "自有 API Key", "归档导出"],
     actionLabel: "查看 GitHub 源码",
     href: REPO_URL,
   },
@@ -258,11 +294,45 @@ const revealStyle = (delay) => ({ "--reveal-delay": `${delay}s` });
 
 export default function Landing() {
   const navigate = useNavigate();
+  const heroVideoRef = useRef(null);
   const [heroVideoDone, setHeroVideoDone] = useState(false);
   const [heroVideoReady, setHeroVideoReady] = useState(false);
   const [showHeroVideo] = useState(
     () => !window.matchMedia("(prefers-reduced-motion: reduce)").matches
   );
+
+  // React 19 预渲染阶段可能先于 DOM 挂载触发缓存视频的 loadeddata/canplay，
+  // 挂载后需主动核验 readyState 并显式触发静音播放，确保冷热缓存均可正常淡入。
+  useEffect(() => {
+    if (!showHeroVideo) return;
+    const el = heroVideoRef.current;
+    if (!el) return;
+    el.defaultMuted = true;
+    el.muted = true;
+    let rafId = 0;
+    const markReady = () => setHeroVideoReady(true);
+    const markDone = () => setHeroVideoDone(true);
+    if (el.ended) {
+      rafId = requestAnimationFrame(markDone);
+      return () => cancelAnimationFrame(rafId);
+    }
+    if (el.readyState >= 2) {
+      rafId = requestAnimationFrame(markReady);
+    }
+    el.addEventListener("loadeddata", markReady);
+    el.addEventListener("canplay", markReady);
+    el.addEventListener("playing", markReady);
+    const playPromise = el.play?.();
+    if (playPromise && typeof playPromise.catch === "function") {
+      playPromise.catch(markDone);
+    }
+    return () => {
+      cancelAnimationFrame(rafId);
+      el.removeEventListener("loadeddata", markReady);
+      el.removeEventListener("canplay", markReady);
+      el.removeEventListener("playing", markReady);
+    };
+  }, [showHeroVideo]);
 
   // 落地页固定深色，离开时恢复用户在应用内的主题偏好。
   const { lockDark } = useTheme();
@@ -277,8 +347,8 @@ export default function Landing() {
   }, []);
 
   const loopRef = useScrollReveal();
-  const previewRef = useScrollReveal();
   const startRef = useScrollReveal();
+  const closingRef = useScrollReveal();
 
   const scrollTo = (id) => {
     document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -349,6 +419,8 @@ export default function Landing() {
             />
             {showHeroVideo && (
               <video
+                ref={heroVideoRef}
+                src={heroIntro}
                 className={cn(
                   "absolute inset-0 h-full w-full object-cover object-center transition-opacity duration-700",
                   heroVideoReady && !heroVideoDone ? "opacity-100" : "opacity-0"
@@ -360,11 +432,10 @@ export default function Landing() {
                 preload="auto"
                 onCanPlay={() => setHeroVideoReady(true)}
                 onLoadedData={() => setHeroVideoReady(true)}
+                onPlaying={() => setHeroVideoReady(true)}
                 onEnded={() => setHeroVideoDone(true)}
                 onError={() => setHeroVideoDone(true)}
-              >
-                <source src={heroIntro} type="video/mp4" />
-              </video>
+              />
             )}
             <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_center,rgba(9,9,11,0.2)_0%,rgba(9,9,11,0.08)_45%,rgba(9,9,11,0.5)_100%)]" />
             <div className="absolute inset-0 bg-gradient-to-t from-bg via-transparent to-bg/20" />
@@ -451,70 +522,81 @@ export default function Landing() {
           </div>
         </section>
 
-        <section id="preview" ref={previewRef} className="scroll-reveal border-t border-border/50 px-6 py-20 md:px-10 md:py-28">
-          <div className="mx-auto max-w-7xl">
-            <div className="reveal-item" style={revealStyle(0.04)}>
-              <SectionHeading
-                label="工作台"
-                title="薄弱点、实时追问与岗位对位，都在同一处"
-                desc="历次复盘、实时辅助和岗位拆解直接连通，不用自己手动翻记录整理笔记。"
-              />
-            </div>
+        <ShowcaseStage />
 
-            <div className="reveal-item mt-10" style={revealStyle(0.1)}>
-              <ProductShowcase />
-            </div>
-          </div>
-        </section>
+        <MemoryReceiptContrast />
 
-        <section id="start" ref={startRef} className="scroll-reveal border-t border-border/50 px-6 py-20 md:px-10 md:py-24">
+        <section id="start" ref={startRef} className="scroll-reveal border-t border-border/50 px-6 pb-8 pt-20 md:px-10 md:pt-28">
           <div className="mx-auto max-w-7xl">
-            <div className="reveal-item" style={revealStyle(0.04)}>
+            <div className="reveal-item flex flex-col gap-6 md:flex-row md:items-end md:justify-between" style={revealStyle(0.04)}>
               <SectionHeading
                 label="使用方式"
                 title={landingOverrides?.startTitle || "在线体验、桌面实战，或部署在自己机器上"}
                 desc={landingOverrides?.startDesc || "按你的备面阶段选择入口。Web 端覆盖完整训练闭环，桌面端额外提供实时双路音频 Copilot。"}
               />
+              <a
+                href={REPO_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex shrink-0 items-center gap-1.5 self-start rounded-full border border-border/75 bg-card/70 px-4 py-2 text-xs font-medium text-dim transition-colors hover:border-primary/40 hover:text-text md:self-auto"
+              >
+                开源仓库
+                <ArrowUpRight size={13} />
+              </a>
             </div>
 
-            <div
-              className="reveal-item mt-10 grid overflow-hidden rounded-2xl border border-border/70 bg-card/55 divide-y divide-border/70 md:grid-cols-3 md:divide-x md:divide-y-0"
-              style={revealStyle(0.1)}
-            >
+            <div className="reveal-item mt-12 border-b border-border/60" style={revealStyle(0.1)}>
               {START_MODES.map((item) => {
                 const Icon = item.icon;
                 return (
-                  <div key={item.key} className="flex flex-col justify-between p-6 md:p-7">
-                    <div>
-                      <div className="flex items-center justify-between gap-3">
-                        <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-border/70 bg-bg text-primary">
-                          <Icon size={18} />
+                  <div
+                    key={item.key}
+                    className="entry-band group grid gap-5 border-t border-border/60 py-7 transition-colors hover:bg-white/[0.02] md:grid-cols-[240px_minmax(0,1fr)_auto] md:items-center md:gap-8 md:px-4"
+                  >
+                    <div className="flex items-start gap-3.5">
+                      <span className="mt-1 font-mono text-xs tabular-nums text-dim/70">{item.step}</span>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <Icon size={16} className="shrink-0 text-primary" />
+                          <h3 className="text-lg font-display font-semibold tracking-tight text-text">
+                            {item.title}
+                          </h3>
                         </div>
-                        <span className="text-xs text-dim">{item.tag}</span>
+                        <div className="mt-1.5 font-mono text-[11px] text-dim">{item.tag}</div>
                       </div>
-                      <h3 className="mt-5 text-lg font-display font-semibold text-text">{item.title}</h3>
-                      <p className="mt-2.5 text-sm leading-6 text-dim">{item.desc}</p>
                     </div>
 
-                    <div className="mt-6 border-t border-border/50 pt-4">
+                    <div className="min-w-0">
+                      <p className="text-sm leading-7 text-dim">{item.desc}</p>
+                      <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] text-dim/75">
+                        {item.highlights.map((feat, idx) => (
+                          <span key={feat} className="inline-flex items-center gap-3">
+                            {idx > 0 && <span className="text-border">·</span>}
+                            <span>{feat}</span>
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="flex md:justify-end">
                       {item.internalTo ? (
                         <button
                           type="button"
                           onClick={() => navigate(item.internalTo)}
-                          className="inline-flex items-center gap-1.5 text-sm font-medium text-primary transition-colors hover:text-primary-hover"
+                          className="inline-flex items-center gap-1.5 rounded-full border border-primary/35 bg-primary/12 px-4 py-2 text-sm font-medium text-primary transition-all group-hover:border-primary/60 group-hover:bg-primary/18"
                         >
                           {item.actionLabel}
-                          <ArrowRight size={14} />
+                          <ArrowRight size={14} className="transition-transform group-hover:translate-x-0.5" />
                         </button>
                       ) : (
                         <a
                           href={item.href}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1.5 text-sm font-medium text-text transition-colors hover:text-primary"
+                          className="inline-flex items-center gap-1.5 rounded-full border border-border/80 bg-card/70 px-4 py-2 text-sm font-medium text-text transition-all hover:border-primary/45 hover:text-primary"
                         >
                           {item.actionLabel}
-                          <ArrowUpRight size={14} />
+                          <ArrowUpRight size={14} className="transition-transform group-hover:-translate-y-0.5 group-hover:translate-x-0.5" />
                         </a>
                       )}
                     </div>
@@ -522,77 +604,113 @@ export default function Landing() {
                 );
               })}
             </div>
+          </div>
+        </section>
 
-            <div
-              className="reveal-item mt-16 rounded-2xl border border-border/70 bg-card/70 px-6 py-12 text-center md:px-12 md:py-16"
-              style={revealStyle(0.16)}
-            >
-              <h2 className="mx-auto max-w-2xl font-serif text-3xl font-bold leading-snug text-text md:text-4xl">
-                把下一场面试，变成有积累的训练
-              </h2>
-              <p className="mx-auto mt-4 max-w-xl text-sm leading-7 text-dim md:text-base">
-                {landingOverrides?.closingDesc || "登录后配好模型 API Key 即可开练，或直接下载桌面客户端开启实时面试辅助。"}
-              </p>
-              <div className="mt-8 flex flex-col items-center justify-center gap-3 sm:flex-row">
-                <Button variant="default" size="lg" onClick={() => navigate("/login")}>
-                  {landingOverrides?.closingPrimaryLabel || "在线体验"}
-                  <ArrowRight size={16} />
-                </Button>
-                <Button variant="outline" size="lg" asChild>
-                  <a href={RELEASES_URL} target="_blank" rel="noopener noreferrer">
-                    <Download size={15} />
-                    下载桌面端
-                  </a>
-                </Button>
-              </div>
+        <section
+          ref={closingRef}
+          className="scroll-reveal closing-band relative overflow-hidden border-t border-border/50 px-6 py-24 text-center md:px-10 md:py-32"
+        >
+          <div className="relative z-10 mx-auto max-w-3xl">
+            <h2 className="reveal-item font-serif text-3xl font-bold leading-tight text-text md:text-5xl md:leading-[1.16]" style={revealStyle(0.04)}>
+              把下一场面试，
+              <span className="hero-gradient-text mt-2 block bg-gradient-to-r from-ai-glow via-primary to-orange bg-clip-text text-transparent">
+                变成有积累的训练
+              </span>
+            </h2>
+
+            <div className="reveal-item closing-formula mx-auto mt-8 inline-flex max-w-full items-center gap-2.5 rounded-xl border border-border/80 bg-[#101014]/90 px-4 py-3 font-mono text-xs text-text shadow-[0_12px_40px_rgba(0,0,0,0.35)] sm:px-5 sm:text-sm" style={revealStyle(0.1)}>
+              <span className="text-primary" aria-hidden="true">&gt;</span>
+              <code className="closing-formula-code truncate sm:overflow-visible">
+                简历 + 长期画像 + 真实复盘 = <strong className="font-semibold text-primary">下一轮精准追问</strong>
+              </code>
+            </div>
+
+            <p className="reveal-item mx-auto mt-5 max-w-xl text-sm leading-7 text-dim md:text-base" style={revealStyle(0.14)}>
+              {landingOverrides?.closingDesc || "登录后配好模型 API Key 即可开练，或直接下载桌面客户端开启实时面试辅助。"}
+            </p>
+
+            <div className="reveal-item mt-9 flex flex-col items-center justify-center gap-3.5 sm:flex-row" style={revealStyle(0.18)}>
+              <Button variant="gradient" size="lg" className="rounded-full px-7" onClick={() => navigate("/login")}>
+                {landingOverrides?.closingPrimaryLabel || "在线体验"}
+                <ArrowRight size={16} />
+              </Button>
+              <Button variant="outline" size="lg" className="rounded-full px-6" asChild>
+                <a href={RELEASES_URL} target="_blank" rel="noopener noreferrer">
+                  <Download size={15} />
+                  下载桌面端
+                </a>
+              </Button>
             </div>
           </div>
         </section>
       </main>
 
-      <footer className="border-t border-border/60 px-6 py-10 md:px-10">
-        <div className="mx-auto flex max-w-7xl flex-col items-start justify-between gap-6 sm:flex-row sm:items-center">
-          <div className="flex items-center gap-3">
-            <Logo className="h-6 w-6 shrink-0" />
-            <div>
-              <div className="text-sm font-display font-bold text-text">TechSpar</div>
-              <div className="text-xs text-dim">从刷题到实战的技术面试陪练系统</div>
+      <footer className="landing-footer relative overflow-hidden border-t border-border/60 bg-[#070709] px-6 pt-14 pb-28 md:px-10 md:pt-16 md:pb-40">
+        <div className="relative z-10 mx-auto flex max-w-7xl flex-col justify-between gap-10 md:flex-row md:items-start">
+          <div className="max-w-xs">
+            <div className="flex items-center gap-2.5">
+              <Logo className="h-7 w-7 shrink-0 rounded-lg" />
+              <span className="text-base font-display font-bold text-text">TechSpar</span>
             </div>
+            <p className="mt-3 text-xs leading-6 text-dim">
+              从刷题到实战的技术面试陪练系统。开源可自部署，数据归你所有。
+            </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-xs text-dim">
-            <button
-              type="button"
-              onClick={() => navigate("/login")}
-              className="transition-colors hover:text-text"
-            >
-              {landingOverrides?.footerStartLabel || "在线体验"}
-            </button>
-            <a
-              href={RELEASES_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-dim transition-colors hover:text-text"
-            >
-              桌面端下载
-            </a>
-            <a
-              href={REPO_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-dim transition-colors hover:text-text"
-            >
-              GitHub
-            </a>
-            <a
-              href={SPONSOR_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-dim transition-colors hover:text-text"
-            >
-              {landingOverrides?.footerSponsorLabel || "爱发电赞助"}
-            </a>
+          <div className="grid grid-cols-2 gap-10 sm:grid-cols-3 sm:gap-14">
+            <div className="flex flex-col items-start gap-2.5">
+              <div className="font-mono text-[11px] uppercase tracking-[0.16em] text-dim/70">导航</div>
+              <button type="button" onClick={() => scrollTo("loop")} className="text-sm text-dim transition-colors hover:text-text">
+                面试闭环
+              </button>
+              <button type="button" onClick={() => scrollTo("preview")} className="text-sm text-dim transition-colors hover:text-text">
+                工作台
+              </button>
+              <button type="button" onClick={() => scrollTo("contrast")} className="text-sm text-dim transition-colors hover:text-text">
+                记忆回流
+              </button>
+            </div>
+
+            <div className="flex flex-col items-start gap-2.5">
+              <div className="font-mono text-[11px] uppercase tracking-[0.16em] text-dim/70">开始使用</div>
+              <button type="button" onClick={() => navigate("/login")} className="text-sm text-dim transition-colors hover:text-text">
+                {landingOverrides?.footerStartLabel || "在线体验"}
+              </button>
+              <a
+                href={RELEASES_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-sm text-dim transition-colors hover:text-text"
+              >
+                桌面端下载
+              </a>
+            </div>
+
+            <div className="flex flex-col items-start gap-2.5">
+              <div className="font-mono text-[11px] uppercase tracking-[0.16em] text-dim/70">开源与支持</div>
+              <a
+                href={REPO_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-sm text-dim transition-colors hover:text-text"
+              >
+                GitHub ↗
+              </a>
+              <a
+                href={SPONSOR_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-sm text-dim transition-colors hover:text-text"
+              >
+                {landingOverrides?.footerSponsorLabel || "爱发电赞助"} ↗
+              </a>
+            </div>
           </div>
+        </div>
+
+        <div className="footer-watermark" aria-hidden="true">
+          TechSpar
         </div>
       </footer>
     </div>
@@ -1002,182 +1120,291 @@ function CenterMemoryCard({ activeModule, mobile = false }) {
   );
 }
 
-/* ── 工作台核心视图 ── */
-function ProductShowcase() {
-  const [activeTab, setActiveTab] = useState("profile");
-  const current = PREVIEW_TABS.find((tab) => tab.key === activeTab) || PREVIEW_TABS[0];
+/* ── 工作台三幕滚动舞台：桌面端 sticky 跟随滚动切幕，也支持底部进度条直切 ── */
+function ShowcaseStage() {
+  const trackRef = useRef(null);
+  const [scrollState, setScrollState] = useState({ activeIndex: 0, progress: 0 });
+  const [manualIndex, setManualIndex] = useState(0);
+  const [stickyEnabled, setStickyEnabled] = useState(false);
+
+  useEffect(() => {
+    const mediaMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const mediaDesktop = window.matchMedia("(min-width: 1024px) and (min-height: 660px)");
+    const syncMode = () => setStickyEnabled(!mediaMotion.matches && mediaDesktop.matches);
+    syncMode();
+    mediaMotion.addEventListener("change", syncMode);
+    mediaDesktop.addEventListener("change", syncMode);
+    return () => {
+      mediaMotion.removeEventListener("change", syncMode);
+      mediaDesktop.removeEventListener("change", syncMode);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!stickyEnabled) return;
+    let raf = 0;
+    const onScroll = () => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => {
+        const el = trackRef.current;
+        if (!el) return;
+        const total = el.offsetHeight - window.innerHeight;
+        if (total <= 0) return;
+        const progress = Math.min(Math.max(-el.getBoundingClientRect().top / total, 0), 0.9999);
+        const activeIndex = Math.min(STAGE_ACTS.length - 1, Math.floor(progress * STAGE_ACTS.length));
+        setScrollState({ activeIndex, progress });
+      });
+    };
+    window.addEventListener("scroll", onScroll, { passive: true });
+    onScroll();
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener("scroll", onScroll);
+    };
+  }, [stickyEnabled]);
+
+  const activeIndex = stickyEnabled ? scrollState.activeIndex : manualIndex;
+  const current = STAGE_ACTS[activeIndex] || STAGE_ACTS[0];
+
+  const selectAct = useCallback(
+    (index) => {
+      setManualIndex(index);
+      if (!stickyEnabled) return;
+      const el = trackRef.current;
+      if (!el) return;
+      const total = el.offsetHeight - window.innerHeight;
+      if (total <= 0) return;
+      const top = el.getBoundingClientRect().top + window.scrollY;
+      const targetProgress = (index + 0.16) / STAGE_ACTS.length;
+      window.scrollTo({ top: top + targetProgress * total, behavior: "smooth" });
+    },
+    [stickyEnabled],
+  );
 
   return (
-    <div>
-      <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
-        <div
-          role="tablist"
-          aria-label="工作台核心视图"
-          className="inline-flex flex-wrap gap-1 rounded-xl border border-border/75 bg-card/80 p-1"
-        >
-          {PREVIEW_TABS.map((tab) => {
-            const active = tab.key === activeTab;
+    <section
+      id="preview"
+      ref={trackRef}
+      className={cn(
+        "showcase-track relative border-t border-border/50",
+        stickyEnabled ? "h-[265svh]" : "py-20 md:py-24",
+      )}
+    >
+      <div
+        className={cn(
+          "mx-auto flex w-full max-w-7xl flex-col px-6 md:px-10",
+          stickyEnabled
+            ? "sticky top-[72px] h-[calc(100svh-72px)] justify-between py-7 lg:py-9"
+            : "gap-8",
+        )}
+      >
+        <div className="mx-auto max-w-3xl text-center">
+          <div className="font-mono text-xs uppercase tracking-[0.22em] text-primary">
+            工作台 · {current.index} / 0{STAGE_ACTS.length}
+          </div>
+          <h2
+            key={current.key}
+            className="stage-title-enter mt-3 font-serif text-3xl font-bold leading-tight tracking-normal text-text md:text-5xl md:leading-[1.15]"
+          >
+            {current.titlePrefix}
+            <span className="mt-1 block text-primary sm:mt-0 sm:inline">{current.titleAccent}</span>
+          </h2>
+          <p className="mx-auto mt-3 max-w-2xl text-sm leading-7 text-dim md:text-base">{current.summary}</p>
+        </div>
+
+        <div className="stage-scene relative flex min-h-0 flex-1 items-center justify-center py-4 lg:py-6">
+          <div className="stage-backdrop" aria-hidden="true" />
+          <div key={current.key} className="stage-act-enter relative z-10 w-full max-w-5xl">
+            {current.key === "profile" && <ProfileStageAct />}
+            {current.key === "copilot" && <CopilotStageAct />}
+            {current.key === "job-prep" && <JobPrepStageAct />}
+          </div>
+        </div>
+
+        <div className="stage-controls flex items-center justify-center gap-3 sm:gap-6" role="tablist" aria-label="工作台三幕展示">
+          {STAGE_ACTS.map((act, idx) => {
+            const isActive = idx === activeIndex;
+            const segmentProgress = stickyEnabled
+              ? Math.min(Math.max(scrollState.progress * STAGE_ACTS.length - idx, 0), 1)
+              : isActive
+                ? 1
+                : 0;
             return (
               <button
-                key={tab.key}
+                key={act.key}
                 type="button"
                 role="tab"
-                aria-selected={active}
-                onClick={() => setActiveTab(tab.key)}
+                aria-selected={isActive}
+                onClick={() => selectAct(idx)}
+                style={{ "--seg-progress": segmentProgress }}
                 className={cn(
-                  "rounded-lg px-3.5 py-2 text-sm font-medium transition-colors",
-                  active
-                    ? "bg-primary/15 text-primary"
-                    : "text-dim hover:text-text"
+                  "stage-tab relative flex min-h-[42px] flex-1 max-w-[176px] items-center justify-center gap-2 px-2 text-xs font-medium transition-colors sm:text-sm",
+                  isActive ? "text-text" : "text-dim hover:text-text/85",
                 )}
               >
-                {tab.label}
+                <span className={cn("font-mono text-[11px]", isActive ? "text-primary" : "text-dim/60")}>
+                  {act.index}
+                </span>
+                <span className="truncate">{act.tab}</span>
               </button>
             );
           })}
         </div>
-        <p className="text-sm text-dim md:max-w-md md:text-right">{current.summary}</p>
       </div>
-
-      <div className="mt-5 overflow-hidden rounded-2xl border border-border/80 bg-[#101014]">
-        <div key={activeTab} className="panel-fade-in p-5 md:p-7">
-          {activeTab === "profile" && <ProfilePreviewSurface />}
-          {activeTab === "copilot" && <CopilotPreviewSurface />}
-          {activeTab === "job-prep" && <JobPrepPreviewSurface />}
-        </div>
-      </div>
-    </div>
+    </section>
   );
 }
 
-function ProfilePreviewSurface() {
+function ProfileStageAct() {
   const domains = [
-    { name: "RAG 评估与检索链路", score: 54, weak: 3, tone: "bg-primary" },
-    { name: "分布式事务与一致性", score: 66, weak: 2, tone: "bg-info" },
-    { name: "Go 并发与调度模型", score: 86, weak: 0, tone: "bg-green" },
+    { name: "RAG 评估与检索链路", score: 54, weak: 3, barClass: "stage-bar-amber", tag: "优先补强" },
+    { name: "分布式事务与一致性", score: 66, weak: 2, barClass: "stage-bar-blue", tag: "进行中" },
+    { name: "Go 并发与调度模型", score: 86, weak: 0, barClass: "stage-bar-green", tag: "已稳固" },
   ];
 
   return (
-    <div className="grid gap-5 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,0.9fr)]">
-      <div className="space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-primary/25 bg-primary/[0.05] px-4 py-3">
+    <div className="stage-surface grid gap-8 rounded-[26px] border border-white/[0.08] bg-[#0e0e12]/90 p-6 backdrop-blur-md lg:grid-cols-[minmax(0,1.25fr)_minmax(0,0.95fr)] lg:gap-10 lg:p-8">
+      <div className="flex flex-col justify-between gap-6">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] pb-4">
           <div className="flex items-center gap-2 text-sm font-medium text-text">
             <Clock3 size={15} className="text-primary" />
-            今日到期复习
-            <span className="text-primary">3 个知识点</span>
+            <span>今日到期复习</span>
+            <span className="font-mono text-primary">3 项</span>
           </div>
-          <div className="flex flex-wrap gap-1.5 text-xs text-dim">
-            <span className="rounded-md border border-border/70 bg-bg px-2 py-0.5">RAG · 召回评估</span>
-            <span className="rounded-md border border-border/70 bg-bg px-2 py-0.5">Redis · 缓存击穿</span>
+          <div className="flex flex-wrap gap-2 font-mono text-[11px] text-dim">
+            <span className="rounded-md border border-primary/25 bg-primary/10 px-2 py-0.5 text-primary">RAG · 召回评估</span>
+            <span className="rounded-md border border-white/10 bg-white/[0.03] px-2 py-0.5">Redis · 缓存击穿</span>
           </div>
         </div>
 
-        <div className="grid grid-cols-3 gap-3">
-          {[
-            { label: "累计练习", value: "14 场", sub: "覆盖 5 个领域" },
-            { label: "综合均分", value: "7.6", sub: "满分 10 分" },
-            { label: "近期趋势", value: "+0.8", sub: "较前三场均分", accent: "text-green" },
-          ].map((stat) => (
-            <div key={stat.label} className="rounded-xl border border-border/70 bg-card/85 p-3.5">
-              <div className="text-xs text-dim">{stat.label}</div>
-              <div className={cn("mt-1.5 text-2xl font-bold tabular-nums", stat.accent || "text-text")}>
-                {stat.value}
+        <div className="space-y-5">
+          {domains.map((d, idx) => (
+            <div key={d.name}>
+              <div className="flex items-baseline justify-between gap-3 text-sm">
+                <div className="flex items-center gap-2.5">
+                  <span className="font-medium text-text">{d.name}</span>
+                  <span className="font-mono text-[11px] text-dim">{d.tag}</span>
+                </div>
+                <div className="flex items-center gap-3 font-mono text-xs tabular-nums">
+                  {d.weak > 0 && <span className="text-red">待补 {d.weak}</span>}
+                  <span className="text-sm font-semibold text-text">{d.score}</span>
+                </div>
               </div>
-              <div className="mt-1 text-[11px] text-dim">{stat.sub}</div>
+              <div className="mt-2 h-2 overflow-hidden rounded-full bg-white/[0.07]">
+                <div
+                  className={cn("stage-bar h-full rounded-full", d.barClass)}
+                  style={{ width: `${d.score}%`, "--bar-delay": `${idx * 110}ms` }}
+                />
+              </div>
             </div>
           ))}
         </div>
 
-        <div className="rounded-xl border border-border/70 bg-card/85 p-4">
-          <div className="text-sm font-semibold text-text">焦点领域掌握度</div>
-          <div className="mt-4 space-y-3.5">
-            {domains.map((d) => (
-              <div key={d.name}>
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-medium text-text">{d.name}</span>
-                  <div className="flex items-center gap-2 tabular-nums">
-                    {d.weak > 0 && <span className="text-red">待补 {d.weak}</span>}
-                    <span className="font-semibold text-text">{d.score}/100</span>
-                  </div>
-                </div>
-                <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-white/10">
-                  <div className={cn("h-full rounded-full", d.tone)} style={{ width: `${d.score}%` }} />
-                </div>
+        <div className="grid grid-cols-3 divide-x divide-white/[0.08] border-t border-white/[0.08] pt-4">
+          {[
+            { label: "累计训练", value: "14 场" },
+            { label: "综合均分", value: "7.6 / 10" },
+            { label: "近三场提升", value: "+0.8", accent: "text-green" },
+          ].map((stat, idx) => (
+            <div key={stat.label} className={cn(idx > 0 && "pl-4")}>
+              <div className="font-mono text-[11px] text-dim">{stat.label}</div>
+              <div className={cn("mt-1 font-mono text-lg font-semibold tabular-nums sm:text-xl", stat.accent || "text-text")}>
+                {stat.value}
               </div>
-            ))}
-          </div>
+            </div>
+          ))}
         </div>
       </div>
 
-      <div className="flex flex-col gap-4">
-        <div className="rounded-xl border border-border/70 bg-card/85 p-4">
-          <div className="text-sm font-semibold text-text">高频表达习惯</div>
-          <div className="mt-3 rounded-lg border border-primary/25 bg-primary/[0.04] p-3.5">
-            <div className="text-sm font-medium leading-6 text-text">
-              面对高并发架构追问时，容易直接给组件方案，跳过容量估算与 SLA 前提条件。
-            </div>
-            <div className="mt-2 text-xs text-dim">问题拆解 · 出现 4 次 · 最近 04-12 简历模拟</div>
-          </div>
-        </div>
-
-        <div className="flex-1 rounded-xl border border-border/70 bg-card/85 p-4">
-          <div className="flex items-center justify-between text-sm font-semibold text-text">
+      <div className="flex flex-col justify-between gap-6 border-t border-white/[0.08] pt-6 lg:border-l lg:border-t-0 lg:pl-9 lg:pt-0">
+        <div>
+          <div className="flex items-center justify-between text-sm font-medium text-text">
             <span className="inline-flex items-center gap-1.5">
               <TrendingUp size={15} className="text-primary" />
-              近 6 场评分变化
+              近 6 场评分轨迹
             </span>
-            <span className="text-xs font-normal text-dim">5.8 → 8.1</span>
+            <span className="font-mono text-xs text-primary">5.8 → 8.1</span>
           </div>
-          <svg viewBox="0 0 360 110" className="mt-4 h-28 w-full" aria-hidden="true">
-            <line x1="0" y1="25" x2="360" y2="25" stroke="rgba(255,255,255,0.07)" />
-            <line x1="0" y1="60" x2="360" y2="60" stroke="rgba(255,255,255,0.07)" />
-            <line x1="0" y1="95" x2="360" y2="95" stroke="rgba(255,255,255,0.07)" />
+          <svg viewBox="0 0 360 116" className="mt-4 h-32 w-full" aria-hidden="true">
+            <defs>
+              <linearGradient id="stage-curve-fill" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor="rgba(245,158,11,0.28)" />
+                <stop offset="100%" stopColor="rgba(245,158,11,0)" />
+              </linearGradient>
+            </defs>
+            <line x1="0" y1="24" x2="360" y2="24" stroke="rgba(255,255,255,0.06)" />
+            <line x1="0" y1="60" x2="360" y2="60" stroke="rgba(255,255,255,0.06)" />
+            <line x1="0" y1="96" x2="360" y2="96" stroke="rgba(255,255,255,0.06)" />
             <path
-              d="M12 82 L78 72 L144 64 L210 50 L276 38 L344 22"
+              d="M14 86 L80 75 L146 66 L212 52 L278 38 L344 20 L344 108 L14 108 Z"
+              fill="url(#stage-curve-fill)"
+            />
+            <path
+              d="M14 86 L80 75 L146 66 L212 52 L278 38 L344 20"
               fill="none"
               stroke="#f59e0b"
-              strokeWidth="2.4"
+              strokeWidth="2.5"
               strokeLinecap="round"
               strokeLinejoin="round"
+              className="stage-curve-line"
             />
             {[
-              [12, 82], [78, 72], [144, 64], [210, 50], [276, 38], [344, 22],
+              [14, 86], [80, 75], [146, 66], [212, 52], [278, 38], [344, 20],
             ].map(([cx, cy], idx) => (
-              <circle key={idx} cx={cx} cy={cy} r="4" fill="#f59e0b" stroke="#151519" strokeWidth="2" />
+              <circle
+                key={idx}
+                cx={cx}
+                cy={cy}
+                r={idx === 5 ? 5 : 3.5}
+                fill="#f59e0b"
+                stroke="#0e0e12"
+                strokeWidth="2"
+              />
             ))}
           </svg>
+        </div>
+
+        <div className="border-t border-white/[0.08] pt-5">
+          <div className="font-mono text-[11px] uppercase tracking-[0.14em] text-primary">高频表达观察</div>
+          <p className="mt-2.5 text-sm leading-7 text-text">
+            面对高并发架构追问时，容易直接给组件方案，跳过容量估算与 SLA 前提条件。
+          </p>
+          <div className="mt-2 font-mono text-xs text-dim">问题拆解 · 出现 4 次 · 最近 04-12 简历模拟</div>
         </div>
       </div>
     </div>
   );
 }
 
-function CopilotPreviewSurface() {
+function CopilotStageAct() {
   return (
-    <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.05fr)]">
-      <div className="flex flex-col rounded-xl border border-border/70 bg-card/85">
-        <div className="flex items-center justify-between border-b border-border/60 px-4 py-3 text-xs">
-          <span className="font-semibold text-text">实时双路转写</span>
-          <span className="inline-flex items-center gap-1.5 text-green">
-            <span className="h-1.5 w-1.5 rounded-full bg-green" />
-            系统音频 + 麦克风已采集
+    <div className="grid gap-6 lg:grid-cols-[minmax(0,0.95fr)_minmax(0,1.1fr)] lg:items-stretch">
+      <div className="flex flex-col justify-between rounded-[26px] border border-white/[0.08] bg-[#0e0e12]/90 p-6 backdrop-blur-md">
+        <div className="flex items-center justify-between border-b border-white/[0.08] pb-3.5 text-xs">
+          <span className="font-medium text-text">双路实时转写</span>
+          <span className="inline-flex items-center gap-2 font-mono text-green">
+            <span className="stage-wave" aria-hidden="true">
+              <i /><i /><i />
+            </span>
+            系统音频 + 麦克风
           </span>
         </div>
-        <div className="space-y-3 p-4 text-sm">
-          <div className="max-w-[90%] rounded-xl border border-border/70 bg-bg px-3.5 py-2.5">
-            <div className="text-[11px] font-medium text-dim">面试官</div>
-            <p className="mt-1 leading-6 text-text">
+
+        <div className="mt-4 space-y-3.5 text-sm">
+          <div className="border-l-2 border-white/20 pl-3.5">
+            <div className="font-mono text-[11px] text-dim">面试官</div>
+            <p className="mt-1 leading-6 text-text/90">
               如果大促期间读请求突然翻倍，数据库 CPU 打满，你会优先排查和动哪一层？
             </p>
           </div>
-          <div className="ml-auto max-w-[88%] rounded-xl border border-primary/25 bg-primary/10 px-3.5 py-2.5">
-            <div className="text-[11px] font-medium text-primary">我</div>
-            <p className="mt-1 leading-6 text-text">
-              先看监控定位是慢 SQL 还是热点 key 击穿缓存，优先止血保核心链路，再决定扩容或加本地缓存…
+          <div className="border-l-2 border-primary/70 pl-3.5">
+            <div className="font-mono text-[11px] text-primary">我</div>
+            <p className="mt-1 leading-6 text-dim">
+              先看监控区分慢 SQL 还是热点 key 击穿缓存，先止血保核心链路，再决定扩容或加本地缓存…
             </p>
           </div>
-          <div className="max-w-[90%] rounded-xl border border-border/70 bg-bg px-3.5 py-2.5">
-            <div className="text-[11px] font-medium text-dim">面试官</div>
+          <div className="rounded-xl border border-primary/30 bg-primary/[0.07] px-3.5 py-2.5">
+            <div className="font-mono text-[11px] text-primary">面试官 · 正在追问</div>
             <p className="mt-1 leading-6 text-text">
               假设就是热点 key 失效触发回源，单靠分布式锁会遇到什么问题？
             </p>
@@ -1185,39 +1412,36 @@ function CopilotPreviewSurface() {
         </div>
       </div>
 
-      <div className="space-y-3.5">
-        <div className="rounded-xl border border-primary/30 bg-card/90 p-4">
-          <div className="text-xs font-medium text-primary">预测下一步追问</div>
-          <div className="mt-1.5 text-sm font-semibold text-text">
-            锁竞争雪崩、看门狗续期失败，以及 logical expire / singleflight 的取舍
-          </div>
+      <div className="stage-scan-panel relative overflow-hidden rounded-[26px] border border-primary/25 bg-[#101016]/95 p-6 shadow-[0_28px_80px_rgba(0,0,0,0.45)] backdrop-blur-md">
+        <div className="flex items-center justify-between border-b border-white/[0.08] pb-3.5">
+          <span className="font-mono text-xs text-primary">预测下一步追问</span>
+          <span className="font-mono text-[11px] text-dim">延迟 &lt; 1.2s</span>
         </div>
 
-        <div className="rounded-xl border border-border/70 bg-card/90 p-4">
-          <div className="text-xs font-medium text-green">建议回答骨架</div>
-          <ul className="mt-2.5 space-y-2 text-sm leading-6 text-dim">
-            <li className="flex gap-2">
-              <span className="text-green">1.</span>
-              <span>点出痛点：大量请求阻塞等锁会拖垮工作线程，甚至触发上游重试放大流量。</span>
-            </li>
-            <li className="flex gap-2">
-              <span className="text-green">2.</span>
-              <span>给分层解法：进程内用 singleflight 合并回源，跨节点用逻辑过期异步刷新。</span>
-            </li>
-            <li className="flex gap-2">
-              <span className="text-green">3.</span>
-              <span>补工程兜底：设置回源超时与旧值降级开关，避免 DB 拖死整个实例。</span>
-            </li>
-          </ul>
+        <div className="mt-4 text-base font-semibold leading-snug text-text">
+          锁竞争雪崩、看门狗续期失败，以及 logical expire / singleflight 的取舍
         </div>
 
-        <div className="rounded-xl border border-red/25 bg-red/[0.06] p-4">
-          <div className="flex items-center gap-1.5 text-xs font-medium text-red">
-            <ShieldAlert size={13} />
-            高危路径提醒（来自历史画像）
-          </div>
-          <p className="mt-1.5 text-xs leading-6 text-dim">
-            你在 04-08 专项训练中漏掉了「未拿到锁的请求返回旧数据还是快速降级」，这次可以顺手讲清。
+        <ol className="mt-4 space-y-2.5 border-t border-white/[0.08] pt-4 text-sm leading-6 text-dim">
+          <li className="flex gap-2.5">
+            <span className="font-mono text-green">01</span>
+            <span>先点痛点：大量请求阻塞等锁会拖垮工作线程，甚至触发上游重试放大流量。</span>
+          </li>
+          <li className="flex gap-2.5">
+            <span className="font-mono text-green">02</span>
+            <span>给分层解法：进程内用 singleflight 合并回源，跨节点用逻辑过期异步刷新。</span>
+          </li>
+          <li className="flex gap-2.5">
+            <span className="font-mono text-green">03</span>
+            <span>补工程兜底：设置回源超时与旧值降级开关，避免 DB 拖死整个实例。</span>
+          </li>
+        </ol>
+
+        <div className="mt-5 flex items-start gap-2.5 border-t border-red/25 pt-4 text-xs leading-6">
+          <ShieldAlert size={14} className="mt-1 shrink-0 text-red" />
+          <p className="text-dim">
+            <span className="font-medium text-red">历史高危提醒：</span>
+            你在 04-08 专项训练中漏掉了「未拿到锁的请求返回旧数据还是快速降级」，这次顺手补齐。
           </p>
         </div>
       </div>
@@ -1225,50 +1449,220 @@ function CopilotPreviewSurface() {
   );
 }
 
-function JobPrepPreviewSurface() {
-  return (
-    <div className="grid gap-5 lg:grid-cols-2">
-      <div className="rounded-xl border border-border/70 bg-card/85 p-4 md:p-5">
-        <div className="text-sm font-semibold text-text">后端研发工程师 · 交易核心组</div>
-        <p className="mt-2 text-xs leading-6 text-dim">
-          岗位核心在高并发订单链路治理与稳定性建设；你的异步削峰项目高度对位，但分布式一致性细节需要补齐。
-        </p>
+function JobPrepStageAct() {
+  const rows = [
+    {
+      area: "高并发缓存一致性与削峰",
+      risk: "高危",
+      riskClass: "text-red",
+      proof: "订单中心压测与队列削峰改造（QPS 量化）",
+      gap: "补齐热点 key 降级开关",
+      highlight: true,
+    },
+    {
+      area: "MySQL 事务隔离与慢查询排障",
+      risk: "高危",
+      riskClass: "text-red",
+      proof: "账务流水索引优化与死锁排查",
+      gap: "补齐消息最终一致性对账",
+      highlight: true,
+    },
+    {
+      area: "服务治理与灰度发布回滚",
+      risk: "中危",
+      riskClass: "text-primary",
+      proof: "多活切流与熔断降级预案",
+      gap: "补充回滚 SLO 指标口径",
+      highlight: false,
+    },
+  ];
 
-        <div className="mt-4 space-y-2.5">
-          {[
-            { area: "高并发缓存一致性与削峰", priority: "高优", cls: "bg-red/15 text-red" },
-            { area: "MySQL 事务隔离与慢查询排障", priority: "高优", cls: "bg-red/15 text-red" },
-            { area: "服务治理与灰度发布回滚", priority: "中优", cls: "bg-info/15 text-info" },
-          ].map((item) => (
-            <div key={item.area} className="flex items-center justify-between rounded-lg border border-border/70 bg-bg px-3.5 py-2.5 text-sm">
-              <span className="text-text">{item.area}</span>
-              <span className={cn("rounded px-2 py-0.5 text-xs font-medium", item.cls)}>{item.priority}</span>
-            </div>
-          ))}
+  return (
+    <div className="stage-surface rounded-[26px] border border-white/[0.08] bg-[#0e0e12]/90 p-6 backdrop-blur-md lg:p-8">
+      <div className="flex flex-wrap items-baseline justify-between gap-3 border-b border-white/[0.08] pb-4">
+        <div>
+          <div className="text-base font-semibold text-text">后端研发工程师 · 交易核心组</div>
+          <p className="mt-1 text-xs text-dim">
+            异步削峰项目高度对位，但分布式一致性与对账细节需优先补齐。
+          </p>
         </div>
+        <span className="font-mono text-xs text-primary">8 道定向追问已就绪</span>
       </div>
 
-      <div className="flex flex-col justify-between gap-4 rounded-xl border border-border/70 bg-card/85 p-4 md:p-5">
-        <div>
-          <div className="text-sm font-semibold text-text">简历对位与优先补强</div>
-          <div className="mt-3 space-y-2.5 text-xs leading-6">
-            <div className="rounded-lg border border-green/25 bg-green/[0.06] px-3.5 py-2.5">
-              <div className="font-medium text-green">优先拿来讲的经历</div>
-              <div className="mt-1 text-dim">订单中心压测与队列削峰改造 —— 量化 QPS 提升与降级指标，直击岗位核心要求。</div>
-            </div>
-            <div className="rounded-lg border border-red/25 bg-red/[0.06] px-3.5 py-2.5">
-              <div className="font-medium text-red">面试前优先补强</div>
-              <div className="mt-1 text-dim">结合上次复盘薄弱点，先补齐「消息最终一致性对账」和「分库分表路由键选择」两题。</div>
-            </div>
-          </div>
+      <div className="mt-2 divide-y divide-white/[0.07]">
+        <div className="hidden grid-cols-[minmax(0,1.15fr)_64px_minmax(0,1.25fr)_minmax(0,1fr)] gap-4 py-3 font-mono text-[11px] uppercase tracking-[0.12em] text-dim/70 md:grid">
+          <span>岗位核心考点</span>
+          <span>风险</span>
+          <span>优先拿来讲的简历经历</span>
+          <span>面试前优先补强</span>
         </div>
 
-        <div className="flex items-center justify-between rounded-lg border border-border/70 bg-bg px-3.5 py-2.5 text-xs text-dim">
-          <span>已生成 8 道高概率定向追问</span>
-          <span className="font-medium text-primary">训练完成后自动写回画像</span>
-        </div>
+        {rows.map((row) => (
+          <div
+            key={row.area}
+            className={cn(
+              "grid gap-2 py-4 text-sm md:grid-cols-[minmax(0,1.15fr)_64px_minmax(0,1.25fr)_minmax(0,1fr)] md:items-center md:gap-4",
+              row.highlight && "bg-gradient-to-r from-primary/[0.05] via-transparent to-transparent md:-mx-3 md:px-3 md:rounded-xl",
+            )}
+          >
+            <div className="font-medium text-text">{row.area}</div>
+            <div className={cn("font-mono text-xs font-semibold", row.riskClass)}>{row.risk}</div>
+            <div className="text-xs leading-6 text-green/90">{row.proof}</div>
+            <div className="text-xs leading-6 text-dim">{row.gap}</div>
+          </div>
+        ))}
+      </div>
+
+      <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.08] pt-4 font-mono text-xs text-dim">
+        <span>优先顺序：一致性对账 → 路由键选择 → 缓存降级</span>
+        <span className="text-primary">训练完成后自动写回长期画像</span>
       </div>
     </div>
+  );
+}
+
+/* ── 碎片刷题 vs 记忆回流对比：划除旧痛点 + 实时滚动记忆回流凭条 ── */
+function MemoryReceiptContrast() {
+  const sectionRef = useScrollReveal({ threshold: 0.14 });
+  const [inView, setInView] = useState(false);
+  const [paused, setPaused] = useState(false);
+  const [reducedMotion, setReducedMotion] = useState(
+    () => window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+  );
+  const [headIndex, setHeadIndex] = useState(0);
+  const [sliding, setSliding] = useState(false);
+
+  useEffect(() => {
+    const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const onChange = () => setReducedMotion(mq.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+
+  useEffect(() => {
+    const el = sectionRef.current;
+    if (!el || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(
+      ([entry]) => setInView(entry.isIntersecting),
+      { threshold: 0.15 },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [sectionRef]);
+
+  useEffect(() => {
+    if (!inView || paused || reducedMotion) return;
+    let slideTimer = 0;
+    const interval = window.setInterval(() => {
+      if (document.hidden) return;
+      setSliding(true);
+      slideTimer = window.setTimeout(() => {
+        setHeadIndex((prev) => (prev + 1) % MEMORY_RECEIPT_ITEMS.length);
+        setSliding(false);
+      }, 480);
+    }, 2400);
+    return () => {
+      window.clearInterval(interval);
+      window.clearTimeout(slideTimer);
+    };
+  }, [inView, paused, reducedMotion]);
+
+  const visibleItems = Array.from({ length: 5 }, (_, idx) => {
+    return MEMORY_RECEIPT_ITEMS[(headIndex + idx) % MEMORY_RECEIPT_ITEMS.length];
+  });
+
+  return (
+    <section
+      id="contrast"
+      ref={sectionRef}
+      className="scroll-reveal contrast-section border-t border-border/50 px-6 py-20 md:px-10 md:py-28"
+    >
+      <div className="mx-auto max-w-7xl">
+        <div className="reveal-item text-center" style={revealStyle(0.04)}>
+          <div className="font-mono text-xs uppercase tracking-[0.22em] text-primary">为什么练得久却进步慢</div>
+          <h2 className="mt-3 font-serif text-3xl font-bold leading-tight text-text md:text-5xl">
+            告别碎片刷题，
+            <span className="text-primary">让每一次练习都算数</span>
+          </h2>
+        </div>
+
+        <div className="reveal-item contrast-split mt-12 grid overflow-hidden rounded-[26px] border border-white/[0.09] lg:grid-cols-2" style={revealStyle(0.1)}>
+          <article className="relative flex flex-col justify-between gap-6 p-6 sm:p-8 lg:p-10">
+            <div>
+              <div className="font-mono text-xs uppercase tracking-[0.16em] text-dim">Before</div>
+              <h3 className="mt-1.5 font-display text-xl font-semibold text-text">传统碎片备面</h3>
+            </div>
+
+            <ul className="contrast-old-list my-auto divide-y divide-white/[0.07] rounded-2xl border border-white/[0.07] bg-[#121216]/90 px-5 py-1">
+              {FRAGMENTED_HABITS.map((item, idx) => (
+                <li key={item.title} style={{ "--order": idx }} className="flex items-center justify-between gap-4 py-3.5 text-sm">
+                  <span className="text-dim">{item.title}</span>
+                  <span className="contrast-strike shrink-0 font-mono text-xs text-dim/80">
+                    {item.status}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </article>
+
+          <article className="relative flex flex-col justify-between gap-6 border-t border-white/[0.08] p-6 sm:p-8 lg:border-l lg:border-t-0 lg:p-10">
+            <span className="contrast-divider-arrow" aria-hidden="true">
+              <ArrowRight size={16} />
+            </span>
+
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <div className="font-mono text-xs uppercase tracking-[0.16em] text-primary">After · TechSpar</div>
+                <h3 className="mt-1.5 font-display text-xl font-semibold text-text">每一场都写回长期记忆</h3>
+              </div>
+
+              {!reducedMotion && (
+                <button
+                  type="button"
+                  onClick={() => setPaused((prev) => !prev)}
+                  aria-label={paused ? "继续动态记录" : "暂停动态记录"}
+                  className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-white/10 bg-white/[0.04] text-dim transition-colors hover:border-primary/40 hover:text-text"
+                >
+                  {paused ? <Play size={13} /> : <Pause size={13} />}
+                </button>
+              )}
+            </div>
+
+            <div className="memory-receipt-frame my-auto">
+              <div className="memory-receipt">
+                <div className="flex items-center justify-between font-mono text-[11px] uppercase tracking-[0.08em] text-dim">
+                  <span>Recent writebacks</span>
+                  <span>Memory delta</span>
+                </div>
+
+                <div className="memory-roll-window my-3 overflow-hidden">
+                  <ul className={cn("memory-roll-list", sliding && "is-sliding")}>
+                    {visibleItems.map((item, idx) => (
+                      <li
+                        key={`${item.topic}-${headIndex}-${idx}`}
+                        aria-hidden={idx >= 4}
+                        className="memory-roll-row flex items-center gap-3 text-xs"
+                      >
+                        <span className="truncate font-medium text-text">{item.topic}</span>
+                        <span className="shrink-0 font-mono text-[11px] text-dim/75">{item.source}</span>
+                        <span className={cn("ml-auto shrink-0 font-mono text-[11px] font-medium tabular-nums", item.tone)}>
+                          {item.delta}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+
+                <div className="flex items-baseline justify-between border-t border-dashed border-white/20 pt-3 font-mono text-xs text-dim">
+                  <span>持续沉淀 · 均分走势</span>
+                  <strong className="text-lg font-semibold tabular-nums text-text">5.8 → 8.3</strong>
+                </div>
+              </div>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
   );
 }
 
