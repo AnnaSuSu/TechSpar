@@ -4,6 +4,7 @@ import PageContainer from "@/components/PageContainer";
 import PageHeader from "@/components/PageHeader";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { frontendExtension } from "@cloud-extension";
 import AccountSection from "./settings/AccountSection";
 import AppearanceSection from "./settings/AppearanceSection";
 import DataMigrationSection from "./settings/DataMigrationSection";
@@ -36,12 +37,21 @@ export default function Settings() {
     );
   }
 
+  const hosted = frontendExtension.hosted;
+  const visibleTabs = hosted
+    ? SETTINGS_TABS.filter((tab) => tab.id !== "llm" && tab.id !== "services")
+    : SETTINGS_TABS;
+
   return (
     <PageContainer size="default" className="pb-0">
       <PageHeader
         icon={<SettingsIcon size={21} />}
         title="设置"
-        description="管理外观、LLM 服务、Embedding 和训练参数。"
+        description={
+          hosted
+            ? "管理外观、向量索引、训练参数和数据迁移。"
+            : "管理外观、LLM 服务、Embedding 和训练参数。"
+        }
         className="mb-6"
       />
 
@@ -52,8 +62,9 @@ export default function Settings() {
           <div className="grid grid-cols-1 gap-5 lg:grid-cols-[220px_minmax(0,1fr)]">
             <nav aria-label="设置分区" className="min-w-0 lg:sticky lg:top-4 lg:self-start">
               <div className="scrollbar-subtle flex gap-1 overflow-x-auto lg:flex-col lg:gap-0.5 lg:overflow-visible">
-                {SETTINGS_TABS.map(({ id, label, icon: Icon }) => {
+                {visibleTabs.map(({ id, label, icon: Icon }) => {
                   const active = activeTab === id;
+                  const tabLabel = hosted && id === "embedding" ? "向量索引" : label;
                   return (
                     <button
                       key={id}
@@ -73,7 +84,7 @@ export default function Settings() {
                         size={16}
                         className={cn("shrink-0", active ? "text-primary" : "text-dim group-hover:text-primary")}
                       />
-                      <span className="whitespace-nowrap">{label}</span>
+                      <span className="whitespace-nowrap">{tabLabel}</span>
                     </button>
                   );
                 })}
@@ -82,18 +93,23 @@ export default function Settings() {
 
             <div ref={sectionsRef} className="min-w-0 space-y-5">
               <AppearanceSection />
-              <LlmSection
-                value={load.draft.llm}
-                platformLlm={load.platformLlm}
-                onChange={(patch) => updateDraft("llm", patch)}
-              />
+              {!hosted && (
+                <LlmSection
+                  value={load.draft.llm}
+                  platformLlm={load.platformLlm}
+                  onChange={(patch) => updateDraft("llm", patch)}
+                />
+              )}
               <EmbeddingSection
                 value={load.draft.embedding}
                 indexRevision={indexRevision}
                 initialLastReindexAt={load.lastReindexAt}
+                hosted={hosted}
                 onChange={(patch) => updateDraft("embedding", patch)}
               />
-              <ServicesSection value={load.draft.services} onChange={(patch) => updateDraft("services", patch)} />
+              {!hosted && (
+                <ServicesSection value={load.draft.services} onChange={(patch) => updateDraft("services", patch)} />
+              )}
               <TrainingSection value={load.draft.training} onChange={(patch) => updateDraft("training", patch)} />
               <AccountSection
                 isAdmin={load.isAdmin}
@@ -111,7 +127,9 @@ export default function Settings() {
                 <span className="min-w-0 flex-1 basis-48 break-words text-sm text-red sm:flex-none">{save.message}</span>
               ) : (
                 <span className="min-w-0 flex-1 basis-48 text-[12px] text-dim/70 sm:flex-none">
-                  保存 LLM + Embedding + 服务密钥 + 训练参数{load.isAdmin ? " + 账户" : ""}。数据迁移独立保存。
+                  {hosted
+                    ? `保存训练参数${load.isAdmin ? " + 账户" : ""}。数据迁移独立保存。`
+                    : `保存 LLM + Embedding + 服务密钥 + 训练参数${load.isAdmin ? " + 账户" : ""}。数据迁移独立保存。`}
                 </span>
               )}
               <Button

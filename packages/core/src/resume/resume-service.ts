@@ -132,6 +132,7 @@ export class ResumeService implements ResumeUseCases {
     try {
       return { text: await this.deps.transcription.transcribe(context, bytes, suffix) }
     } catch (error) {
+      if (error instanceof AppError) throw error
       throw new AppError(`Transcription failed: ${error instanceof Error ? error.message : String(error)}`, 500)
     }
   }

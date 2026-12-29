@@ -11,8 +11,10 @@ export interface LongAsrDriver {
   transcribe(input: { services: ServiceSettings; bytes: Uint8Array; suffix: string; signal: AbortSignal }): Promise<string>
 }
 
+export type RecordingTranscript = { transcript: string; segments: unknown[] }
+
 export interface LongTranscriptionUseCases {
-  transcribe(context: RequestContext, bytes: Uint8Array, suffix: string): Promise<string>
+  transcribe(context: RequestContext, bytes: Uint8Array, suffix: string): Promise<string | RecordingTranscript>
 }
 
 export class ShortTranscriptionService implements ShortTranscriptionUseCases {

@@ -15,7 +15,8 @@
     "resolveJsonModule": true,
     "useDefineForClassFields": true,
     "paths": {
-      "@/*": ["./src/*"]
+      "@/*": ["./src/*"],
+      "@cloud-extension": ["./src/cloud-slots.ts"]
     }
   },
   "include": ["src"]

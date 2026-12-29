@@ -15,6 +15,7 @@ import type { ConnectionTestResult, SettingsSectionProps } from "./types";
 interface EmbeddingSectionProps extends SettingsSectionProps<"embedding"> {
   indexRevision: number;
   initialLastReindexAt: string;
+  hosted?: boolean;
 }
 
 interface RebuildResult {
@@ -27,6 +28,7 @@ export default function EmbeddingSection({
   onChange,
   indexRevision,
   initialLastReindexAt,
+  hosted = false,
 }: EmbeddingSectionProps) {
   const {
     backend: embBackend,
@@ -103,13 +105,21 @@ export default function EmbeddingSection({
       <CardContent className="p-5 md:p-7">
         <div className="flex items-center gap-2 mb-1">
           <Boxes size={16} className="text-primary" />
-          <h2 className="text-base font-semibold">Embedding 模型</h2>
+          <h2 className="text-base font-semibold">{hosted ? "向量索引" : "Embedding 模型"}</h2>
         </div>
         <div className="text-[13px] text-dim mb-6">
-          你自己的 Embedding，仅对你生效；用于题库、知识库、个人资料库和记忆的向量化，必须配置。简历会直接读取全文，不使用 Embedding。
-          <span className="text-amber-500/90">更换模型后请点下方「更新向量索引」重建。历史会话记忆正文会保留，重建成功后恢复检索。</span>
+          {hosted ? (
+            "平台统一提供 Embedding 服务，用于题库、知识库、个人资料库和历史记忆的语义检索。导入归档或需要刷新检索结果时，可手动重建向量索引。"
+          ) : (
+            <>
+              你自己的 Embedding，仅对你生效；用于题库、知识库、个人资料库和记忆的向量化，必须配置。简历会直接读取全文，不使用 Embedding。
+              <span className="text-amber-500/90">更换模型后请点下方「更新向量索引」重建。历史会话记忆正文会保留，重建成功后恢复检索。</span>
+            </>
+          )}
         </div>
 
+        {!hosted && (
+          <>
         <div className="space-y-2.5 mb-5">
           <Label className={labelClass}>后端模式</Label>
           <div className="flex flex-wrap gap-2">
@@ -223,6 +233,8 @@ export default function EmbeddingSection({
         )}
 
         <ConnectionTestRow test={embTest} onTest={handleTestEmbedding} />
+          </>
+        )}
 
         {needsReindex && (
           <div className="mt-6 flex items-start gap-2 rounded-2xl border border-amber-500/40 bg-amber-500/5 p-4 text-[13px] text-amber-500/90">
@@ -234,7 +246,7 @@ export default function EmbeddingSection({
           </div>
         )}
 
-        <div className="mt-6 space-y-3 border-t border-border/40 pt-5">
+        <div className={cn("space-y-3", !hosted && "mt-6 border-t border-border/40 pt-5")}>
           <div className="flex flex-wrap items-center gap-3">
             <Button
               variant="outline"

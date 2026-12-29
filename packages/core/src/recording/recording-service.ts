@@ -74,8 +74,13 @@ export class RecordingService implements RecordingUseCases {
     id(context)
     if (!bytes.length) throw new AppError('Empty audio file.', 400)
     const suffix = fileSuffix(filename || 'audio.webm')
-    try { return { transcript: await this.deps.transcription.transcribe(context, bytes, suffix), segments: [] } }
-    catch (error) { throw new AppError(`Transcription failed: ${error instanceof Error ? error.message : String(error)}`, 500) }
+    try {
+      const result = await this.deps.transcription.transcribe(context, bytes, suffix)
+      return typeof result === 'string' ? { transcript: result, segments: [] } : result
+    } catch (error) {
+      if (error instanceof AppError) throw error
+      throw new AppError(`Transcription failed: ${error instanceof Error ? error.message : String(error)}`, 500)
+    }
   }
 
   async analyze(context: RequestContext, input: RecordingAnalyzeInput): Promise<{ session_id: string; status: 'pending' }> {

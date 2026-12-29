@@ -2,6 +2,7 @@ import { lazy, Suspense, type ReactNode } from "react";
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { Loader2 } from "lucide-react";
 import { Toaster } from "sonner";
+import { frontendExtension } from "@cloud-extension";
 import { AuthProvider } from "./contexts/AuthContext";
 import { TaskStatusProvider } from "./contexts/TaskStatusContext";
 import { ThemeProvider } from "./contexts/ThemeContext";
@@ -49,7 +50,7 @@ function ProtectedRoute({ children }: { children: ReactNode }) {
 
 function ProviderGate({ children }: { children: ReactNode }) {
   const { needsOnboarding } = useAuth();
-  if (needsOnboarding) return <Onboarding />;
+  if (!frontendExtension.hosted && needsOnboarding) return <Onboarding />;
   return children;
 }
 
@@ -108,6 +109,9 @@ function WorkspaceRoutes() {
             <Route path="/resume-manager" element={<ResumeManager />} />
             <Route path="/resume-manager/:id" element={<ResumeEditor />} />
             <Route path="/settings" element={<Settings />} />
+            {frontendExtension.extraRoutes?.map(({ path, Component }) => (
+              <Route key={path} path={path} element={<Component />} />
+            ))}
             <Route path="*" element={<NotFound />} />
           </Routes>
         </Suspense>

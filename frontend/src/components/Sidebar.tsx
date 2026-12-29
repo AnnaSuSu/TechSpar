@@ -8,6 +8,7 @@ import {
 import type { LucideIcon } from "lucide-react";
 import useAuth from "../hooks/useAuth";
 import { cn } from "@/lib/utils";
+import { frontendExtension } from "@cloud-extension";
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
 import Logo from "./Logo";
@@ -190,6 +191,9 @@ export default function Sidebar() {
           <Separator />
 
           <div className={cn("py-2 space-y-0.5", isCollapsed ? "px-2" : "px-3")}>
+            {frontendExtension.SidebarFooter && (
+              <frontendExtension.SidebarFooter collapsed={isCollapsed} />
+            )}
             <Tooltip>
               <TooltipTrigger asChild>
                 <a
@@ -206,21 +210,29 @@ export default function Sidebar() {
               {isCollapsed && <TooltipContent side="right" sideOffset={8}>赞助 TechSpar</TooltipContent>}
             </Tooltip>
 
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <a
-                  href="https://github.com/AnnaSuSu/TechSpar/issues/new"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  aria-label="提交反馈（在 GitHub 新建 Issue）"
-                  className={cn(footerItemClass, "text-dim hover:text-text hover:bg-hover")}
-                >
-                  <MessageSquare size={18} className="shrink-0" />
-                  {!isCollapsed && <span className="truncate">提交反馈</span>}
-                </a>
-              </TooltipTrigger>
-              <TooltipContent side="right" sideOffset={8}>提交反馈 · 需登录 GitHub，内容公开</TooltipContent>
-            </Tooltip>
+            {frontendExtension.SidebarFeedback ? (
+              <frontendExtension.SidebarFeedback
+                collapsed={isCollapsed}
+                itemClass={footerItemClass}
+                onNavigate={() => setOpenPath(null)}
+              />
+            ) : (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <a
+                    href="https://github.com/AnnaSuSu/TechSpar/issues/new"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    aria-label="提交反馈（在 GitHub 新建 Issue）"
+                    className={cn(footerItemClass, "text-dim hover:text-text hover:bg-hover")}
+                  >
+                    <MessageSquare size={18} className="shrink-0" />
+                    {!isCollapsed && <span className="truncate">提交反馈</span>}
+                  </a>
+                </TooltipTrigger>
+                <TooltipContent side="right" sideOffset={8}>提交反馈 · 需登录 GitHub，内容公开</TooltipContent>
+              </Tooltip>
+            )}
 
             {user && (
               <Tooltip>

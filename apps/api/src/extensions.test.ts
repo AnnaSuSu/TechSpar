@@ -56,3 +56,25 @@ describe('extendRoutes', () => {
     expect((await app.request('/api/extension-probe')).status).toBe(200)
   })
 })
+
+describe('extendMiddleware', () => {
+  test('扩展中间件在内置路由之前执行并可拦截请求', async () => {
+    const unavailable = new Proxy({}, { get() { return () => Promise.reject(new Error('unexpected dependency call')) } })
+    const app = createApp({
+      auth: unavailable,
+      registration: { allowRegistration: false },
+      settings: unavailable,
+      quota: unavailable,
+      tokens: unavailable,
+      knowledge: unavailable,
+      resume: unavailable,
+      extendMiddleware: (instance: OpenAPIHono) => {
+        instance.use('/api/recording/transcribe', async (c) => c.json({ detail: 'blocked', code: 'quota_exceeded' }, 402))
+      },
+    } as unknown as AppDependencies)
+
+    const response = await app.request('/api/recording/transcribe', { method: 'POST' })
+    expect(response.status).toBe(402)
+    expect(await response.json()).toEqual({ detail: 'blocked', code: 'quota_exceeded' })
+  })
+})

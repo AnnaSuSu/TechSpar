@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { getSettings, updateSettings, type SettingsResponse } from "@/api/settings";
 import { errorMessage } from "@/lib/errorMessage";
+import { frontendExtension } from "@cloud-extension";
 import { SETTINGS_TABS } from "./constants";
 import type { SettingsDraft, SettingsTabId } from "./types";
 
@@ -117,10 +118,27 @@ export default function useSettingsPage() {
     const { draft } = load;
     setSave({ status: "saving" });
     try {
-      const result = await updateSettings({
-        ...draft,
-        services: { ...draft.services, dashscope_workspace_id: draft.services.dashscope_workspace_id.trim() },
-      });
+      const payload: SettingsDraft = frontendExtension.hosted
+        ? {
+            llm: { api_base: "", api_key: "", model: "", compatibility: "generic", reasoning_effort: "", temperature: 0.7, use_platform: true },
+            embedding: { backend: "", api_base: "", api_key: "", api_model: "", api_batch_size: 10, local_model: "", local_path: "" },
+            services: {
+              dashscope_api_key: "",
+              dashscope_workspace_id: "",
+              tavily_api_key: "",
+              oss_access_key_id: "",
+              oss_access_key_secret: "",
+              oss_bucket: "",
+              oss_endpoint: "",
+            },
+            system: draft.system,
+            training: draft.training,
+          }
+        : {
+            ...draft,
+            services: { ...draft.services, dashscope_workspace_id: draft.services.dashscope_workspace_id.trim() },
+          };
+      const result = await updateSettings(payload);
       if (result?.embedding_changed) setIndexRevision((revision) => revision + 1);
       setSave({ status: "saved" });
       toast.success("设置已保存");

@@ -62,6 +62,8 @@ export type AppDependencies = {
   copilotRealtime?: CopilotRealtimeUseCases
   websocketUpgrade?: UpgradeWebSocket
   voiceprint?: VoiceprintUseCases
+  /** 在内置路由之前注册中间件（位于请求体大小限制之后）。 */
+  extendMiddleware?: (app: OpenAPIHono) => void
   /** 追加路由。必须在静态前端兜底之前注册,否则会被 app.get('*') 吃掉。 */
   extendRoutes?: (app: OpenAPIHono) => void
   webDir?: string
@@ -80,6 +82,7 @@ export function createApp(deps: AppDependencies): OpenAPIHono {
   app.use('/api/*', logger())
   if (deps.registrationRateLimit) app.use('/api/auth/register', deps.registrationRateLimit)
   app.use('/api/*', (c, next) => requestBodyLimit(c.req.path)(c, next))
+  deps.extendMiddleware?.(app)
 
   app.onError((error, c) => {
     if (error instanceof HTTPException) {

@@ -21,6 +21,7 @@ import { useEffect, useRef, useState } from "react";
 import useScrollReveal from "@/hooks/useScrollReveal";
 import useTheme from "@/hooks/useTheme";
 import { cn } from "@/lib/utils";
+import { frontendExtension } from "@cloud-extension";
 import "./Landing.css";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -184,6 +185,8 @@ const PREVIEW_TABS = [
   },
 ];
 
+const landingOverrides = frontendExtension.landing;
+
 const START_MODES = [
   {
     key: "web",
@@ -212,7 +215,10 @@ const START_MODES = [
     actionLabel: "查看 GitHub 源码",
     href: REPO_URL,
   },
-];
+].map((mode) => {
+  const override = landingOverrides?.startModes?.find((item) => item.key === mode.key);
+  return override ? { ...mode, ...override } : mode;
+});
 
 const revealStyle = (delay) => ({ "--reveal-delay": `${delay}s` });
 
@@ -285,7 +291,7 @@ export default function Landing() {
               className="inline-flex items-center gap-1.5 rounded-full border border-border bg-card/75 px-3 py-1.5 text-sm font-medium text-text backdrop-blur-sm transition-colors hover:border-primary/40 hover:bg-card"
             >
               <AfdianIcon size={14} className="text-primary" />
-              <span className="hidden sm:inline">赞助</span>
+              <span className="hidden sm:inline">{landingOverrides?.sponsorLabel || "赞助"}</span>
             </a>
             <Button variant="outline" size="sm" onClick={() => navigate("/login")}>
               登录
@@ -340,7 +346,7 @@ export default function Landing() {
 
             <div className="mt-10 flex flex-col items-center gap-4 sm:flex-row animate-fade-in-up [animation-delay:0.18s]">
               <Button variant="default" size="lg" onClick={() => navigate("/login")}>
-                在线体验
+                {landingOverrides?.heroCtaLabel || "在线体验"}
                 <ArrowRight size={16} />
               </Button>
               <button
@@ -405,8 +411,8 @@ export default function Landing() {
             <div className="reveal-item" style={revealStyle(0.04)}>
               <SectionHeading
                 label="使用方式"
-                title="在线体验、桌面实战，或部署在自己机器上"
-                desc="按你的备面阶段选择入口。Web 端覆盖完整训练闭环，桌面端额外提供实时双路音频 Copilot。"
+                title={landingOverrides?.startTitle || "在线体验、桌面实战，或部署在自己机器上"}
+                desc={landingOverrides?.startDesc || "按你的备面阶段选择入口。Web 端覆盖完整训练闭环，桌面端额外提供实时双路音频 Copilot。"}
               />
             </div>
 
@@ -464,11 +470,11 @@ export default function Landing() {
                 把下一场面试，变成有积累的训练
               </h2>
               <p className="mx-auto mt-4 max-w-xl text-sm leading-7 text-dim md:text-base">
-                登录后配好模型 API Key 即可开练，或直接下载桌面客户端开启实时面试辅助。
+                {landingOverrides?.closingDesc || "登录后配好模型 API Key 即可开练，或直接下载桌面客户端开启实时面试辅助。"}
               </p>
               <div className="mt-8 flex flex-col items-center justify-center gap-3 sm:flex-row">
                 <Button variant="default" size="lg" onClick={() => navigate("/login")}>
-                  在线体验
+                  {landingOverrides?.closingPrimaryLabel || "在线体验"}
                   <ArrowRight size={16} />
                 </Button>
                 <Button variant="outline" size="lg" asChild>
@@ -499,7 +505,7 @@ export default function Landing() {
               onClick={() => navigate("/login")}
               className="transition-colors hover:text-text"
             >
-              在线体验
+              {landingOverrides?.footerStartLabel || "在线体验"}
             </button>
             <a
               href={RELEASES_URL}
@@ -523,7 +529,7 @@ export default function Landing() {
               rel="noopener noreferrer"
               className="text-dim transition-colors hover:text-text"
             >
-              爱发电赞助
+              {landingOverrides?.footerSponsorLabel || "爱发电赞助"}
             </a>
           </div>
         </div>
