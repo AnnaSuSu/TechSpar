@@ -274,7 +274,7 @@ export default function Landing() {
               闭环机制
             </button>
             <button type="button" onClick={() => scrollTo("preview")} className="transition-colors hover:text-text">
-              界面预览
+              工作台
             </button>
             <button type="button" onClick={() => scrollTo("start")} className="transition-colors hover:text-text">
               使用方式
@@ -394,9 +394,9 @@ export default function Landing() {
           <div className="mx-auto max-w-7xl">
             <div className="reveal-item" style={revealStyle(0.04)}>
               <SectionHeading
-                label="界面预览"
-                title="进入工作台后，信息这样为你服务"
-                desc="聚焦复盘证据、追问预测与岗位对位，每一次练习的结果都能在下一场派上用场。"
+                label="工作台"
+                title="薄弱点、实时追问与岗位对位，都在同一处"
+                desc="历次复盘、实时辅助和岗位拆解直接连通，不用自己手动翻记录整理笔记。"
               />
             </div>
 
@@ -763,7 +763,6 @@ function DetailPanel({ module, compact = false }) {
           <span className={cn("font-medium tabular-nums", module.accentText)}>
             {module.step} / 05
           </span>
-          <span>点击节点切换环节</span>
         </div>
 
         <div className="mt-4 flex items-start gap-3.5">
@@ -790,7 +789,7 @@ function DetailPanel({ module, compact = false }) {
         </div>
 
         <div className="mt-5 rounded-xl border border-border/75 bg-bg/80 p-4">
-          <div className="text-xs font-medium text-dim">数据流示例</div>
+          <div className="text-xs font-medium text-dim">运转过程</div>
           <div className="mt-3 space-y-2.5 text-xs leading-6">
             {module.preview.map((line) => (
               <div key={line.label} className="flex items-start gap-2">
@@ -824,11 +823,11 @@ function CenterMemoryCard({ activeModule, mobile = false }) {
       <CardContent className="p-4">
         <div className="inline-flex items-center gap-1.5 text-xs font-medium text-primary">
           <Repeat size={12} />
-          长期记忆引擎
+          长期记忆
         </div>
 
         <h3 className={cn("mt-2 font-display font-bold tracking-tight text-text", mobile ? "text-base" : "text-sm")}>
-          统一保存三层面试轨迹
+          三层记忆跨场次共用
         </h3>
 
         <div className="mt-3 space-y-1.5 text-xs">
@@ -899,16 +898,6 @@ function ProductShowcase() {
       </div>
 
       <div className="mt-5 overflow-hidden rounded-2xl border border-border/80 bg-[#101014]">
-        <div className="flex items-center justify-between border-b border-border/60 bg-card/70 px-4 py-3 text-xs text-dim">
-          <div className="flex items-center gap-2">
-            <span className="h-2.5 w-2.5 rounded-full bg-white/15" />
-            <span className="h-2.5 w-2.5 rounded-full bg-white/15" />
-            <span className="h-2.5 w-2.5 rounded-full bg-white/15" />
-            <span className="ml-2 font-medium text-text/90">TechSpar · {current.label}</span>
-          </div>
-          <span className="hidden sm:inline">示例数据示意</span>
-        </div>
-
         <div key={activeTab} className="panel-fade-in p-5 md:p-7">
           {activeTab === "profile" && <ProfilePreviewSurface />}
           {activeTab === "copilot" && <CopilotPreviewSurface />}
@@ -980,15 +969,12 @@ function ProfilePreviewSurface() {
 
       <div className="flex flex-col gap-4">
         <div className="rounded-xl border border-border/70 bg-card/85 p-4">
-          <div className="flex items-center justify-between">
-            <span className="text-sm font-semibold text-text">识别到的高频表达模式</span>
-            <span className="text-xs text-dim">跨场次沉淀</span>
-          </div>
+          <div className="text-sm font-semibold text-text">高频表达习惯</div>
           <div className="mt-3 rounded-lg border border-primary/25 bg-primary/[0.04] p-3.5">
             <div className="text-sm font-medium leading-6 text-text">
               面对高并发架构追问时，容易直接给组件方案，跳过容量估算与 SLA 前提条件。
             </div>
-            <div className="mt-2 text-xs text-dim">推导维度 · 出现 4 次 · 最近出现在 04-12 简历模拟</div>
+            <div className="mt-2 text-xs text-dim">问题拆解 · 出现 4 次 · 最近 04-12 简历模拟</div>
           </div>
         </div>
 
@@ -1101,10 +1087,7 @@ function JobPrepPreviewSurface() {
   return (
     <div className="grid gap-5 lg:grid-cols-2">
       <div className="rounded-xl border border-border/70 bg-card/85 p-4 md:p-5">
-        <div className="flex items-center justify-between gap-2">
-          <div className="text-sm font-semibold text-text">某大厂 · 后端研发工程师</div>
-          <span className="rounded-md bg-info/15 px-2 py-0.5 text-xs font-medium text-info">JD + 简历联动</span>
-        </div>
+        <div className="text-sm font-semibold text-text">后端研发工程师 · 交易核心组</div>
         <p className="mt-2 text-xs leading-6 text-dim">
           岗位核心在高并发订单链路治理与稳定性建设；你的异步削峰项目高度对位，但分布式一致性细节需要补齐。
         </p>
