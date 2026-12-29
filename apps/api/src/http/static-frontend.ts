@@ -40,6 +40,22 @@ async function regularFile(path: string): Promise<boolean> {
   try { return (await stat(path)).isFile() } catch { return false }
 }
 
+function parseByteRange(header: string, total: number): { start: number; end: number } | 'invalid' {
+  const match = /^bytes=(\d*)-(\d*)$/.exec(header.trim())
+  if (!match || (!match[1] && !match[2])) return 'invalid'
+  if (!match[1]) {
+    const suffix = Number(match[2])
+    if (!Number.isSafeInteger(suffix) || suffix <= 0) return 'invalid'
+    return { start: Math.max(0, total - suffix), end: total - 1 }
+  }
+  const start = Number(match[1])
+  const end = match[2] ? Math.min(Number(match[2]), total - 1) : total - 1
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || start >= total || end < start) {
+    return 'invalid'
+  }
+  return { start, end }
+}
+
 export function registerStaticFrontend(app: OpenAPIHono, webDir: string): void {
   const index = resolve(webDir, 'index.html')
   app.get('*', async (c) => {
@@ -53,6 +69,22 @@ export function registerStaticFrontend(app: OpenAPIHono, webDir: string): void {
     const headers = new Headers(SECURITY_HEADERS)
     headers.set('Content-Type', MIME_TYPES[extname(file).toLowerCase()] || 'application/octet-stream')
     headers.set('Cache-Control', path.startsWith('/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache')
+    headers.set('Accept-Ranges', 'bytes')
+
+    const rangeHeader = c.req.header('range')
+    if (rangeHeader && bytes.byteLength > 0) {
+      const range = parseByteRange(rangeHeader, bytes.byteLength)
+      if (range === 'invalid') {
+        headers.set('Content-Range', `bytes */${bytes.byteLength}`)
+        return new Response(null, { status: 416, headers })
+      }
+      const slice = bytes.subarray(range.start, range.end + 1)
+      headers.set('Content-Range', `bytes ${range.start}-${range.end}/${bytes.byteLength}`)
+      headers.set('Content-Length', String(slice.byteLength))
+      return new Response(slice, { status: 206, headers })
+    }
+
+    headers.set('Content-Length', String(bytes.byteLength))
     return new Response(bytes, { status: 200, headers })
   })
 }

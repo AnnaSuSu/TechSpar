@@ -2,6 +2,7 @@ import { useNavigate } from "react-router-dom";
 import {
   ArrowRight,
   ArrowUpRight,
+  BarChart3,
   BookOpen,
   Brain,
   BriefcaseBusiness,
@@ -34,9 +35,10 @@ import storyRemember from "../assets/story-remember.jpg";
 import storyAdapt from "../assets/story-adapt.jpg";
 import storyCompanion from "../assets/story-companion.jpg";
 
+/** 赞助页。托管版的服务器与模型推理费用由此支撑。 */
 const SPONSOR_URL = "https://ifdian.net/a/techspar";
 const REPO_URL = "https://github.com/AnnaSuSu/TechSpar";
-const RELEASES_URL = "https://github.com/AnnaSuSu/TechSpar/releases/latest";
+const RELEASES_URL = "https://github.com/AnnaSuSu/TechSpar/releases";
 
 const LOOP_MODULES = [
   {
@@ -45,20 +47,22 @@ const LOOP_MODULES = [
     icon: BookOpen,
     title: "专项训练",
     headline: "集中补薄弱点",
-    desc: "围绕单一技术领域持续训练，系统优先从历史错因与低掌握度考点出题，按遗忘曲线安排重练。",
-    reads: ["主题掌握度", "历史错因", "到期复习点"],
+    desc: "围绕单一主题持续训练，系统会根据历史表现动态调题，而不是重新随机出题。",
+    reads: ["主题掌握度", "历史错因", "最近训练"],
     preview: [
-      { label: "画像读取", tone: "text-primary", text: "RAG 评估链路连续两次失分（掌握度 54/100）" },
-      { label: "本轮出题", tone: "text-green", text: "重点追问召回率指标、重排策略与离线评估集设计" },
-      { label: "写回记忆", tone: "text-text", text: "更新考点掌握度，重新计算下一次 SM-2 复习时间" },
+      { label: "系统", tone: "text-primary", text: "发现你在 RAG 评估链路上连续失分。" },
+      { label: "下一轮", tone: "text-green", text: "追问 recall、precision 和离线评估设计。" },
+      { label: "结果", tone: "text-orange", text: "把新弱点和掌握度变化写回画像。" },
     ],
-    writeback: ["主题掌握度", "新错因", "复习调度"],
-    chipClass: "bg-primary/12 text-primary",
+    writeback: ["掌握度", "错因", "薄弱点"],
+    chipClass: "bg-primary/10 text-primary",
     iconClass: "bg-primary/12 text-primary",
-    accentBorder: "border-primary/45",
+    borderClass: "border-primary/20",
+    accentBorder: "border-primary/20",
+    accentBg: "bg-primary/10",
     accentText: "text-primary",
-    nodeClass: "left-[3%] top-[14%] w-[166px]",
-    spokeEnd: { x: 78, y: 168 },
+    previewClass: "border-primary/15 bg-primary/[0.05]",
+    nodeClass: "absolute z-20 left-[3%] top-[14%] w-[164px]",
   },
   {
     key: "resume",
@@ -66,41 +70,45 @@ const LOOP_MODULES = [
     icon: FileText,
     title: "简历面试",
     headline: "围绕真实经历深挖",
-    desc: "从自我介绍到项目深挖逐层追问，记录你的技术深度缺口、项目叙事结构与高频表达习惯。",
-    reads: ["简历原文", "项目上下文", "历史表达问题"],
+    desc: "从自我介绍到项目深挖，系统会记录你的表达短板、技术深度缺口和叙事方式。",
+    reads: ["简历内容", "历史表达问题", "项目上下文"],
     preview: [
-      { label: "面试官", tone: "text-text", text: "你在订单异步削峰这段，具体怎么保证消费幂等？" },
-      { label: "观察", tone: "text-primary", text: "方案结论清晰，但缺少异常重试与死信队列细节" },
-      { label: "写回记忆", tone: "text-green", text: "沉淀项目深挖短板与表达维度评分" },
+      { label: "面试官", tone: "text-green", text: "你在项目里具体负责了哪一段？" },
+      { label: "风险", tone: "text-primary", text: "如果回答失焦，系统会标记项目表达不清。" },
+      { label: "写回", tone: "text-orange", text: "沉淀技术深度缺口和沟通观察。" },
     ],
-    writeback: ["项目深度", "表达习惯", "四维评分"],
-    chipClass: "bg-green/12 text-green",
+    writeback: ["项目表达", "技术深度", "沟通观察"],
+    chipClass: "bg-green/10 text-green",
     iconClass: "bg-green/12 text-green",
-    accentBorder: "border-green/45",
+    borderClass: "border-green/20",
+    accentBorder: "border-green/20",
+    accentBg: "bg-green/10",
     accentText: "text-green",
-    nodeClass: "left-1/2 top-[2%] w-[166px] -translate-x-1/2",
-    spokeEnd: { x: 220, y: 134 },
+    previewClass: "border-green/15 bg-green/[0.05]",
+    nodeClass: "absolute z-20 left-1/2 top-[2%] w-[164px] -translate-x-1/2",
   },
   {
     key: "job-prep",
     step: "03",
     icon: BriefcaseBusiness,
     title: "JD 备面",
-    headline: "按岗位拆解高危题",
-    desc: "输入目标岗位 JD 后，对照简历经历和长期画像拆出岗位核心考察点、可打亮点与优先补强项。",
-    reads: ["目标岗位 JD", "简历经历", "长期画像"],
+    headline: "按岗位重新聚焦",
+    desc: "输入 JD 后，系统会重新拆解岗位要求，结合简历与画像生成高概率追问和风险点。",
+    reads: ["岗位 JD", "简历经历", "长期画像"],
     preview: [
-      { label: "岗位拆解", tone: "text-info", text: "高优考察：分布式事务、缓存一致性、线上排障" },
-      { label: "对位分析", tone: "text-primary", text: "简历高并发项目匹配度高，缓存雪崩兜底需补强" },
-      { label: "写回记忆", tone: "text-text", text: "生成定向题集与待验证的风险预测项" },
+      { label: "JD", tone: "text-blue-400", text: "重点在系统设计、性能优化和跨团队协作。" },
+      { label: "系统", tone: "text-primary", text: "生成 HR 提问策略树和岗位高危路径。" },
+      { label: "写回", tone: "text-orange", text: "记录优先补强项与岗位匹配风险。" },
     ],
-    writeback: ["岗位风险", "优先补强项", "定向题集"],
-    chipClass: "bg-info/12 text-info",
-    iconClass: "bg-info/12 text-info",
-    accentBorder: "border-info/45",
-    accentText: "text-info",
-    nodeClass: "right-[3%] top-[14%] w-[166px]",
-    spokeEnd: { x: 362, y: 172 },
+    writeback: ["岗位风险", "优先补强项", "HR 策略树"],
+    chipClass: "bg-blue-500/10 text-blue-400",
+    iconClass: "bg-blue-500/12 text-blue-400",
+    borderClass: "border-blue-500/20",
+    accentBorder: "border-blue-500/20",
+    accentBg: "bg-blue-500/10",
+    accentText: "text-blue-400",
+    previewClass: "border-blue-500/15 bg-blue-500/[0.05]",
+    nodeClass: "absolute z-20 right-[3%] top-[14%] w-[164px]",
   },
   {
     key: "copilot",
@@ -108,41 +116,46 @@ const LOOP_MODULES = [
     icon: Brain,
     title: "实时 Copilot",
     headline: "实战中预测追问",
-    desc: "桌面端双路采集面试官与你的发言，实时转写、预测下一步追问方向，并结合画像提醒高危坑位。",
-    reads: ["双路实时转写", "岗位策略树", "历史薄弱点"],
+    desc: "把之前所有准备直接带进真实面试现场，实时预测追问方向并提醒你的高危薄弱点。",
+    reads: ["实时对话", "JD 策略树", "高危弱点"],
     preview: [
-      { label: "面试官", tone: "text-teal", text: "如果线上流量翻倍，你会优先动哪一层架构？" },
-      { label: "追问预测", tone: "text-primary", text: "下一步大概率深挖容量评估、缓存击穿与降级开关" },
-      { label: "回答要点", tone: "text-green", text: "先给瓶颈排查顺序，再补 P99 监控与无损回滚" },
+      { label: "面试官", tone: "text-teal", text: "如果线上流量翻倍，你会先动哪一层？" },
+      { label: "预测", tone: "text-primary", text: "大概率追问容量、缓存和降级策略。" },
+      { label: "建议", tone: "text-green", text: "先给容量判断，再补监控指标和回滚方案。" },
     ],
-    writeback: ["真实对话", "追问路径", "实战偏差"],
-    chipClass: "bg-teal/12 text-teal",
+    writeback: ["追问路径", "风险模式", "回答偏差"],
+    chipClass: "bg-teal/10 text-teal",
     iconClass: "bg-teal/12 text-teal",
-    accentBorder: "border-teal/45",
+    borderClass: "border-teal/25",
+    accentBorder: "border-teal/20",
+    accentBg: "bg-teal/10",
     accentText: "text-teal",
-    nodeClass: "right-[4%] bottom-[16%] w-[174px]",
-    spokeEnd: { x: 340, y: 432 },
+    previewClass: "border-teal/15 bg-teal/[0.06]",
+    nodeClass: "absolute z-20 right-[4%] bottom-[16%] w-[176px]",
+    highlight: true,
   },
   {
     key: "recording",
     step: "05",
     icon: Mic,
     title: "录音复盘",
-    headline: "把实战失误写回画像",
-    desc: "真实面试结束后，导入录音或转写稿拆成结构化 Q&A，定位失分原因并反哺到下一轮专项训练。",
-    reads: ["面试录音", "转写文本", "既有薄弱点"],
+    headline: "把实战失误写回系统",
+    desc: "真实面试后的录音、转写和逐题复盘会反哺画像，让下一轮训练更贴近真实失分点。",
+    reads: ["真实录音", "转写文本", "历史表现"],
     preview: [
-      { label: "结构化", tone: "text-orange", text: "自动切分 9 组问答，标出 3 道低分追问节点" },
-      { label: "失分定位", tone: "text-primary", text: "分布式锁续期失败后的兜底方案未展开说明" },
-      { label: "写回记忆", tone: "text-green", text: "新增薄弱点并加入下次专项训练与 Copilot 预警" },
+      { label: "录音", tone: "text-orange", text: "自动转写并拆成结构化 Q&A。" },
+      { label: "系统", tone: "text-primary", text: "定位表达问题、内容缺口和失误模式。" },
+      { label: "写回", tone: "text-green", text: "把复盘结果反哺到下一轮训练和 Copilot。" },
     ],
-    writeback: ["失误模式", "表达问题", "下轮重点"],
-    chipClass: "bg-orange/12 text-orange",
+    writeback: ["失误模式", "表达问题", "改进建议"],
+    chipClass: "bg-orange/10 text-orange",
     iconClass: "bg-orange/12 text-orange",
-    accentBorder: "border-orange/45",
+    borderClass: "border-orange/20",
+    accentBorder: "border-orange/20",
+    accentBg: "bg-orange/10",
     accentText: "text-orange",
-    nodeClass: "left-[6%] bottom-[8%] w-[166px]",
-    spokeEnd: { x: 116, y: 500 },
+    previewClass: "border-orange/15 bg-orange/[0.05]",
+    nodeClass: "absolute z-20 left-[6%] bottom-[8%] w-[168px]",
   },
 ];
 
@@ -150,20 +163,41 @@ const STORY_WORDS = [
   {
     key: "remember",
     word: "练完不忘",
-    desc: "每一轮的得分、错因与表达习惯，都会沉淀进同一套长期画像，随训练持续累积。",
+    desc: "每一轮的得分、弱点和表达习惯，都会写回同一套长期记忆，不会随会话结束蒸发。",
     img: storyRemember,
   },
   {
     key: "adapt",
     word: "越练越懂",
-    desc: "下一轮开始前，系统先读你的薄弱点与掌握度，再决定追问什么、优先补什么。",
+    desc: "下一轮开始前，系统先读画像再决定问什么、提醒什么——是延续训练，不是重新开始。",
     img: storyAdapt,
   },
   {
     key: "companion",
     word: "实战陪跑",
-    desc: "进入真实面试，桌面端 Copilot 沿着岗位高危路径预测追问，把准备直接带进现场。",
+    desc: "真实面试里，Copilot 沿着你的高危路径预测下一步追问，把准备一路带进实战。",
     img: storyCompanion,
+  },
+];
+
+const MEMORY_LAYERS = [
+  {
+    icon: FileText,
+    title: "Session Context",
+    subtitle: "当前场景",
+    desc: "简历、JD、最近训练记录和本轮对话上下文，决定系统这次如何理解你的面试场景。",
+  },
+  {
+    icon: BarChart3,
+    title: "Topic Mastery",
+    subtitle: "主题掌握度",
+    desc: "每个领域都持续记录掌握度、遗漏点、练习轨迹和复习优先级，避免下一轮又从零开始。",
+  },
+  {
+    icon: Brain,
+    title: "Global Profile",
+    subtitle: "长期画像",
+    desc: "跨场景沉淀你的强项、弱项、项目表达习惯、思维模式和常见高危路径。",
   },
 ];
 
@@ -224,7 +258,6 @@ const revealStyle = (delay) => ({ "--reveal-delay": `${delay}s` });
 
 export default function Landing() {
   const navigate = useNavigate();
-  // 开场视频只播一遍：先留在深色底上，首帧解码后淡入；播完或出错回落静帧；reduced-motion 直接出静帧。
   const [heroVideoDone, setHeroVideoDone] = useState(false);
   const [heroVideoReady, setHeroVideoReady] = useState(false);
   const [showHeroVideo] = useState(
@@ -259,19 +292,24 @@ export default function Landing() {
         className={cn(
           "sticky top-0 z-40 border-b transition-colors duration-300",
           headerScrolled
-            ? "border-border/40 bg-bg/80 backdrop-blur-md"
+            ? "border-border/35 bg-bg/75 backdrop-blur-md"
             : "border-transparent bg-transparent",
         )}
       >
         <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-4 py-3.5 sm:px-6 md:px-10">
           <div className="flex min-w-0 items-center gap-2.5">
-            <Logo className="h-7 w-7 shrink-0 rounded-lg" />
-            <span className="text-lg font-display font-bold leading-none">TechSpar</span>
+            <Logo className="h-8 w-8 shrink-0 rounded-lg drop-shadow-sm" />
+            <div className="min-w-0">
+              <div className="text-lg font-display font-bold leading-none">TechSpar</div>
+              <div className="mt-1 hidden whitespace-nowrap text-[10px] uppercase tracking-[0.22em] text-dim sm:block">
+                From Practice To Real Interview
+              </div>
+            </div>
           </div>
 
           <nav aria-label="页面导航" className="hidden items-center gap-7 text-sm text-dim md:flex">
             <button type="button" onClick={() => scrollTo("loop")} className="transition-colors hover:text-text">
-              闭环机制
+              面试闭环
             </button>
             <button type="button" onClick={() => scrollTo("preview")} className="transition-colors hover:text-text">
               工作台
@@ -301,15 +339,13 @@ export default function Landing() {
       </header>
 
       <main className="relative z-10">
-        <section className="relative -mt-[64px] flex min-h-screen flex-col overflow-hidden border-b border-border/50">
+        <section className="relative -mt-[72px] flex min-h-screen flex-col overflow-hidden border-b border-border/60">
           <div className="absolute inset-0 bg-bg">
+            {/* 静帧始终垫底，确保首屏弱网、冷缓存或浏览器拦截自动播放时绝不黑屏 */}
             <img
               src={heroArt}
               alt=""
-              className={cn(
-                "h-full w-full object-cover object-center transition-opacity duration-700",
-                showHeroVideo && !heroVideoDone ? "opacity-0" : "opacity-100"
-              )}
+              className="h-full w-full object-cover object-center"
             />
             {showHeroVideo && (
               <video
@@ -317,10 +353,12 @@ export default function Landing() {
                   "absolute inset-0 h-full w-full object-cover object-center transition-opacity duration-700",
                   heroVideoReady && !heroVideoDone ? "opacity-100" : "opacity-0"
                 )}
+                poster={heroArt}
                 autoPlay
                 muted
                 playsInline
                 preload="auto"
+                onCanPlay={() => setHeroVideoReady(true)}
                 onLoadedData={() => setHeroVideoReady(true)}
                 onEnded={() => setHeroVideoDone(true)}
                 onError={() => setHeroVideoDone(true)}
@@ -328,31 +366,31 @@ export default function Landing() {
                 <source src={heroIntro} type="video/mp4" />
               </video>
             )}
-            <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_center,rgba(9,9,11,0.22)_0%,rgba(9,9,11,0.1)_45%,rgba(9,9,11,0.56)_100%)]" />
-            <div className="absolute inset-0 bg-gradient-to-t from-bg via-bg/35 to-bg/20" />
+            <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_center,rgba(9,9,11,0.2)_0%,rgba(9,9,11,0.08)_45%,rgba(9,9,11,0.5)_100%)]" />
+            <div className="absolute inset-0 bg-gradient-to-t from-bg via-transparent to-bg/20" />
           </div>
 
           <div className="relative z-10 mx-auto flex max-w-4xl flex-1 flex-col items-center justify-end px-6 pt-[72px] pb-12 text-center">
             <h1 className="text-4xl font-serif font-bold leading-tight tracking-normal md:text-5xl lg:text-6xl md:leading-[1.15] animate-fade-in-up">
               把技术面试做成
-              <span className="mt-3 block text-primary">
+              <span className="hero-gradient-text mt-3 block bg-gradient-to-r from-ai-glow via-primary to-orange bg-clip-text text-transparent">
                 一条持续进化的闭环
               </span>
             </h1>
 
-            <p className="mt-8 max-w-xl text-base leading-8 tracking-[0.03em] text-dim md:text-lg animate-fade-in-up [animation-delay:0.1s]">
-              训练、实战与复盘共用同一套长期记忆，<span className="font-medium text-text">越练越懂你</span>。
+            <p className="mt-9 max-w-xl text-base leading-8 tracking-[0.04em] text-dim md:text-lg animate-fade-in-up [animation-delay:0.1s]">
+              训练、实战和复盘共用一套长期记忆，<span className="font-medium text-text">越练越懂你</span>。
             </p>
 
-            <div className="mt-10 flex flex-col items-center gap-4 sm:flex-row animate-fade-in-up [animation-delay:0.18s]">
-              <Button variant="default" size="lg" onClick={() => navigate("/login")}>
+            <div className="mt-12 flex flex-col items-center gap-4 sm:flex-row animate-fade-in-up [animation-delay:0.2s]">
+              <Button variant="gradient" size="lg" onClick={() => navigate("/login")}>
                 {landingOverrides?.heroCtaLabel || "在线体验"}
                 <ArrowRight size={16} />
               </Button>
               <button
                 type="button"
                 onClick={() => scrollTo("loop")}
-                className="inline-flex items-center gap-1.5 px-2 py-2 text-sm font-medium text-dim transition-colors hover:text-text"
+                className="inline-flex items-center gap-1.5 px-1 text-sm font-medium text-dim transition-colors hover:text-text"
               >
                 看闭环怎么运转
                 <ArrowRight size={14} />
@@ -360,32 +398,55 @@ export default function Landing() {
             </div>
           </div>
 
-          <div className="relative z-10 flex justify-center pb-9 animate-fade-in [animation-delay:0.4s]">
+          <div className="relative z-10 flex justify-center pb-10 animate-fade-in [animation-delay:0.5s]">
             <button
               type="button"
               onClick={() => scrollTo("story")}
-              className="flex flex-col items-center gap-1 text-xs tracking-[0.26em] text-dim/80 transition-colors hover:text-text"
+              className="flex flex-col items-center gap-1 text-xs tracking-[0.3em] text-dim transition-colors hover:text-text"
             >
-              继续浏览
-              <ChevronDown size={15} />
+              滑动继续
+              <ChevronDown size={16} className="animate-bounce" />
             </button>
           </div>
         </section>
 
         <StoryScreens />
 
-        <section id="loop" ref={loopRef} className="scroll-reveal border-t border-border/40 px-6 py-20 md:px-10 md:py-28">
+        <section id="loop" ref={loopRef} className="scroll-reveal px-6 pb-16 pt-4 md:px-10 md:pb-24">
           <div className="mx-auto max-w-7xl">
             <div className="reveal-item" style={revealStyle(0.04)}>
               <SectionHeading
-                label="闭环机制"
-                title="五个环节共用同一套长期记忆"
-                desc="每一次训练、备面、实战与复盘都会先读取既有画像，再把新暴露的薄弱点与表现写回系统。"
+                label="面试闭环"
+                title="这套闭环怎么运转"
+                desc="五个模块不是五个孤岛：每个模块的输入与输出都会写回同一套长期记忆，驱动下一轮训练、辅助和复盘。"
               />
             </div>
 
-            <div className="reveal-item mt-10" style={revealStyle(0.1)}>
+            <div className="reveal-item mt-10" style={revealStyle(0.12)}>
               <LoopVisual />
+            </div>
+
+            <div
+              className="reveal-item mt-8 grid gap-6 border-t border-border/50 pt-8 md:grid-cols-3"
+              style={revealStyle(0.2)}
+            >
+              {MEMORY_LAYERS.map((item) => {
+                const Icon = item.icon;
+                return (
+                  <div key={item.title} className="flex items-start gap-3">
+                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
+                      <Icon size={16} />
+                    </div>
+                    <div>
+                      <div className="text-sm font-semibold">
+                        {item.title}
+                        <span className="ml-2 text-xs font-normal text-dim">{item.subtitle}</span>
+                      </div>
+                      <p className="mt-1.5 text-xs leading-6 text-dim">{item.desc}</p>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           </div>
         </section>
@@ -435,7 +496,7 @@ export default function Landing() {
                       <p className="mt-2.5 text-sm leading-6 text-dim">{item.desc}</p>
                     </div>
 
-                    <div className="mt-6 pt-4 border-t border-border/50">
+                    <div className="mt-6 border-t border-border/50 pt-4">
                       {item.internalTo ? (
                         <button
                           type="button"
@@ -569,7 +630,7 @@ function StoryScreens() {
       id="story"
       ref={containerRef}
       className="relative"
-      style={{ height: `${STORY_WORDS.length * 88}vh` }}
+      style={{ height: `${STORY_WORDS.length * 100}vh` }}
     >
       <div className="sticky top-0 flex h-screen items-center justify-center overflow-hidden">
         {STORY_WORDS.map((item, index) => (
@@ -584,13 +645,13 @@ function StoryScreens() {
             )}
           />
         ))}
-        <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_center,rgba(9,9,11,0.52)_0%,rgba(9,9,11,0.38)_50%,rgba(9,9,11,0.82)_100%)]" />
-        <div className="absolute inset-0 bg-gradient-to-b from-bg/75 via-transparent to-bg/80" />
+        <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_center,rgba(9,9,11,0.5)_0%,rgba(9,9,11,0.35)_50%,rgba(9,9,11,0.8)_100%)]" />
+        <div className="absolute inset-0 bg-gradient-to-b from-bg/70 via-transparent to-bg/70" />
 
         <div className="relative w-full px-6 text-center">
-          <div className="text-sm font-medium text-primary">长期记忆驱动</div>
+          <div className="text-sm font-medium text-primary">为什么 TechSpar 不只是一个题库？</div>
 
-          <div className="relative mx-auto mt-6 h-60 w-full max-w-3xl md:h-68">
+          <div className="relative mx-auto mt-6 h-64 w-full max-w-3xl md:h-72">
             {STORY_WORDS.map((item, index) => (
               <div
                 key={item.key}
@@ -602,7 +663,7 @@ function StoryScreens() {
                     <span
                       key={charIndex}
                       className="story-char"
-                      style={{ "--char-delay": index === active ? `${charIndex * 80}ms` : "0ms" }}
+                      style={{ "--char-delay": index === active ? `${charIndex * 90}ms` : "0ms" }}
                     >
                       {char}
                     </span>
@@ -621,7 +682,7 @@ function StoryScreens() {
                 key={item.key}
                 className={cn(
                   "h-1 rounded-full transition-all duration-300",
-                  index === active ? "w-8 bg-primary" : "w-3 bg-white/25"
+                  index === active ? "w-8 bg-primary" : "w-3 bg-border"
                 )}
               />
             ))}
@@ -632,7 +693,7 @@ function StoryScreens() {
   );
 }
 
-/* ── 交互闭环图：去掉永动漂浮与假打字机，突出节点切换与数据写回 ── */
+/* ── 交互闭环图：保留原版五段流光弧线、浮动节点与中心记忆卡 ── */
 function LoopVisual() {
   const [activeKey, setActiveKey] = useState("copilot");
   const activeModule = LOOP_MODULES.find((item) => item.key === activeKey) || LOOP_MODULES[3];
@@ -655,13 +716,17 @@ function LoopVisual() {
         </div>
 
         <CenterMemoryCard activeModule={activeModule} mobile />
+
+        <div className="rounded-2xl border border-primary/15 bg-primary/8 px-4 py-3 text-sm text-dim">
+          训练 → 评估 → 画像更新 → 下一轮更精准
+        </div>
       </div>
 
-      <div className="relative hidden h-[680px] md:block">
-        <div className="absolute inset-0 rounded-2xl border border-border/75 bg-card/75" />
-        <div className="absolute inset-y-6 left-6 right-[37%] rounded-xl border border-border/50 bg-bg/55" />
+      <div className="relative hidden h-[760px] md:block">
+        <div className="absolute inset-0 rounded-[36px] border border-border/80 bg-card/82 shadow-[0_30px_100px_rgba(15,23,42,0.08)] backdrop-blur-sm" />
+        <div className="absolute inset-y-8 left-8 right-[36%] rounded-[32px] border border-primary/10 bg-gradient-to-br from-primary/[0.035] via-transparent to-teal/[0.045]" />
 
-        <div className="absolute inset-y-6 left-6 right-[37%]">
+        <div className="absolute inset-y-8 left-8 right-[36%]">
           <svg
             viewBox="0 0 440 620"
             className="absolute inset-0 h-full w-full"
@@ -669,22 +734,71 @@ function LoopVisual() {
             xmlns="http://www.w3.org/2000/svg"
             aria-hidden="true"
           >
-            <circle cx="220" cy="310" r="176" stroke="rgba(255,255,255,0.09)" strokeWidth="1.2" strokeDasharray="6 10" />
-            <circle cx="220" cy="310" r="136" stroke="rgba(245,158,11,0.1)" strokeWidth="1" />
-            {LOOP_MODULES.map((mod) => {
-              const isSelected = mod.key === activeKey;
-              return (
-                <line
-                  key={mod.key}
-                  x1="220"
-                  y1="310"
-                  x2={mod.spokeEnd.x}
-                  y2={mod.spokeEnd.y}
-                  stroke={isSelected ? "rgba(245,158,11,0.45)" : "rgba(255,255,255,0.07)"}
-                  strokeWidth={isSelected ? 1.8 : 1}
-                />
-              );
-            })}
+            <defs>
+              <marker
+                id="loop-arrow"
+                viewBox="0 0 8 8"
+                refX="7"
+                refY="4"
+                markerWidth="8"
+                markerHeight="8"
+                orient="auto-start-reverse"
+              >
+                <path d="M0 0 L8 4 L0 8 Z" fill="rgba(245,158,11,0.42)" />
+              </marker>
+            </defs>
+            <circle cx="220" cy="310" r="176" stroke="rgba(245,158,11,0.14)" strokeWidth="1.5" strokeDasharray="10 16" />
+            <circle cx="220" cy="310" r="138" stroke="rgba(20,184,166,0.08)" strokeWidth="1.2" />
+            <path
+              d="M78 168 A176 176 0 0 1 220 134"
+              stroke="rgba(245,158,11,0.32)"
+              strokeWidth="2"
+              strokeLinecap="round"
+              markerEnd="url(#loop-arrow)"
+              className="loop-beam"
+              style={{ "--beam-delay": "0s" }}
+            />
+            <path
+              d="M224 134 A176 176 0 0 1 362 172"
+              stroke="rgba(34,197,94,0.28)"
+              strokeWidth="2"
+              strokeLinecap="round"
+              markerEnd="url(#loop-arrow)"
+              className="loop-beam"
+              style={{ "--beam-delay": "0.4s" }}
+            />
+            <path
+              d="M362 176 A176 176 0 0 1 340 432"
+              stroke="rgba(59,130,246,0.28)"
+              strokeWidth="2"
+              strokeLinecap="round"
+              markerEnd="url(#loop-arrow)"
+              className="loop-beam"
+              style={{ "--beam-delay": "0.8s" }}
+            />
+            <path
+              d="M336 436 A176 176 0 0 1 116 500"
+              stroke="rgba(20,184,166,0.32)"
+              strokeWidth="2"
+              strokeLinecap="round"
+              markerEnd="url(#loop-arrow)"
+              className="loop-beam"
+              style={{ "--beam-delay": "1.2s" }}
+            />
+            <path
+              d="M112 494 A176 176 0 0 1 78 168"
+              stroke="rgba(251,146,60,0.28)"
+              strokeWidth="2"
+              strokeLinecap="round"
+              markerEnd="url(#loop-arrow)"
+              className="loop-beam"
+              style={{ "--beam-delay": "1.6s" }}
+            />
+            <path d="M220 310 L78 168" stroke="rgba(245,158,11,0.08)" strokeWidth="1.5" />
+            <path d="M220 310 L220 134" stroke="rgba(34,197,94,0.08)" strokeWidth="1.5" />
+            <path d="M220 310 L362 172" stroke="rgba(59,130,246,0.08)" strokeWidth="1.5" />
+            <path d="M220 310 L340 432" stroke="rgba(20,184,166,0.08)" strokeWidth="1.5" />
+            <path d="M220 310 L116 500" stroke="rgba(251,146,60,0.08)" strokeWidth="1.5" />
           </svg>
 
           {LOOP_MODULES.map((item) => (
@@ -697,19 +811,19 @@ function LoopVisual() {
             />
           ))}
 
-          <div className="absolute left-1/2 top-1/2 z-10 w-[216px] -translate-x-1/2 -translate-y-1/2">
+          <div className="loop-shell absolute z-10 left-1/2 top-1/2 w-[220px] -translate-x-1/2 -translate-y-1/2">
             <CenterMemoryCard activeModule={activeModule} />
           </div>
         </div>
 
-        <div className="absolute bottom-10 left-6 right-[37%] flex justify-center">
-          <div className="rounded-full border border-border/70 bg-bg/90 px-4 py-1.5 text-xs text-dim">
+        <div className="absolute bottom-14 left-8 right-[36%] flex justify-center">
+          <div className="rounded-full border border-primary/15 bg-bg/88 px-4 py-3 text-center text-sm text-dim shadow-sm backdrop-blur-sm">
             训练 → 评估 → 画像更新 → 下一轮更精准
           </div>
         </div>
 
-        <div className="absolute bottom-6 right-6 top-6 w-[33%]">
-          <div key={activeModule.key} className="panel-fade-in h-full">
+        <div className="absolute right-8 top-8 bottom-8 w-[32%]">
+          <div key={activeModule.key} className="detail-panel-enter h-full">
             <DetailPanel module={activeModule} />
           </div>
         </div>
@@ -720,6 +834,7 @@ function LoopVisual() {
 
 function LoopNode({ item, active, onSelect, className, mobile = false }) {
   const Icon = item.icon;
+  const motionDelay = `${(Number(item.step) - 1) * 0.35}s`;
 
   return (
     <button
@@ -728,26 +843,37 @@ function LoopNode({ item, active, onSelect, className, mobile = false }) {
       onFocus={() => onSelect(item.key)}
       onMouseEnter={mobile ? undefined : () => onSelect(item.key)}
       className={cn(
-        "border text-left transition-colors duration-200",
         mobile
-          ? "rounded-xl bg-card p-3"
-          : "absolute z-20 rounded-xl bg-card/95 p-3.5",
+          ? "rounded-[20px] border bg-card/96 p-3 text-left shadow-[0_18px_50px_rgba(15,23,42,0.08)] backdrop-blur-sm"
+          : "absolute rounded-[22px] border bg-card/96 p-4 text-left shadow-[0_24px_80px_rgba(15,23,42,0.08)] backdrop-blur-sm transition-all duration-300 hover:-translate-y-1",
+        item.borderClass,
         active
-          ? cn("bg-card shadow-md", item.accentBorder)
-          : "border-border/75 opacity-85 hover:border-border hover:opacity-100",
+          ? cn("scale-[1.02] opacity-100 shadow-[0_28px_90px_rgba(15,23,42,0.12)]", item.accentBorder)
+          : "opacity-88 hover:opacity-100",
         className
       )}
     >
-      <div className="flex items-center justify-between gap-2">
-        <div className={cn("flex h-9 w-9 items-center justify-center rounded-lg", item.iconClass)}>
-          <Icon size={17} />
+      <div className={cn(!mobile && "loop-node-body")} style={!mobile ? { "--float-delay": motionDelay } : undefined}>
+        <div className="flex items-start justify-between gap-3">
+          <div className={cn("flex h-10 w-10 items-center justify-center rounded-2xl", item.iconClass)}>
+            <Icon size={18} />
+          </div>
+          <div className="flex items-center gap-2">
+            {active && (
+              <span className={cn("rounded-full px-2 py-0.5 text-[10px] font-medium", item.accentBg, item.accentText)}>
+                当前
+              </span>
+            )}
+            <div className="rounded-full border border-border/70 px-2 py-0.5 text-[10px] uppercase tracking-[0.18em] text-dim">
+              {item.step}
+            </div>
+          </div>
         </div>
-        <span className="text-[11px] font-medium tabular-nums text-dim">{item.step}</span>
-      </div>
 
-      <div className="mt-3">
-        <div className={cn("text-sm font-semibold", active ? item.accentText : "text-text")}>{item.title}</div>
-        <div className="mt-0.5 text-xs text-dim">{item.headline}</div>
+        <div className="mt-4">
+          <div className={cn("text-base font-semibold", active && item.accentText)}>{item.title}</div>
+          <div className="mt-1 text-sm text-dim">{item.headline}</div>
+        </div>
       </div>
     </button>
   );
@@ -757,54 +883,67 @@ function DetailPanel({ module, compact = false }) {
   const Icon = module.icon;
 
   return (
-    <Card className="h-full rounded-xl border-border/80 bg-card">
-      <CardContent className={cn("flex h-full flex-col p-5 md:p-6", compact && "p-4")}>
-        <div className="flex items-center justify-between gap-2 text-xs text-dim">
-          <span className={cn("font-medium tabular-nums", module.accentText)}>
-            {module.step} / 05
-          </span>
+    <Card
+      className={cn(
+        "h-full rounded-[30px] border-border/80 bg-card/96 shadow-[0_28px_90px_rgba(15,23,42,0.08)] backdrop-blur-sm",
+        module.highlight && "shadow-[0_32px_100px_rgba(20,184,166,0.14)]"
+      )}
+    >
+      <CardContent className={cn("p-5 md:p-6", compact && "p-5")}>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div
+            className={cn(
+              "inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-medium",
+              module.accentBorder,
+              module.accentBg,
+              module.accentText
+            )}
+          >
+            <span>{module.step} / 05</span>
+          </div>
         </div>
 
-        <div className="mt-4 flex items-start gap-3.5">
-          <div className={cn("flex h-11 w-11 shrink-0 items-center justify-center rounded-xl", module.iconClass)}>
-            <Icon size={19} />
+        <div className="mt-5 flex items-start gap-4">
+          <div className={cn("flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl", module.iconClass)}>
+            <Icon size={20} />
           </div>
           <div>
-            <div className="text-xl font-display font-bold tracking-tight">{module.title}</div>
-            <div className="mt-0.5 text-sm text-dim">{module.headline}</div>
+            <div className="text-2xl font-display font-bold tracking-tight">{module.title}</div>
+            <div className="mt-1 text-sm text-dim">{module.headline}</div>
           </div>
         </div>
 
-        <p className="mt-4 text-sm leading-6 text-dim">{module.desc}</p>
+        <p className="mt-5 text-sm leading-7 text-dim">{module.desc}</p>
 
         <div className="mt-5">
-          <div className="text-xs font-medium text-dim">读取上下文</div>
-          <div className="mt-2 flex flex-wrap gap-1.5">
+          <div className="text-xs font-medium text-dim">系统会读取</div>
+          <div className="mt-3 flex flex-wrap gap-2">
             {module.reads.map((tag) => (
-              <span key={tag} className="rounded-md border border-border/75 bg-bg px-2.5 py-1 text-xs text-dim">
+              <span key={tag} className="rounded-full border border-border/70 bg-bg/80 px-2.5 py-1 text-xs text-dim">
                 {tag}
               </span>
             ))}
           </div>
         </div>
 
-        <div className="mt-5 rounded-xl border border-border/75 bg-bg/80 p-4">
+        <div className={cn("mt-5 rounded-[24px] border p-4", module.previewClass)}>
           <div className="text-xs font-medium text-dim">运转过程</div>
-          <div className="mt-3 space-y-2.5 text-xs leading-6">
+          <div className="mt-3 space-y-2.5 text-sm leading-7">
             {module.preview.map((line) => (
-              <div key={line.label} className="flex items-start gap-2">
-                <span className={cn("shrink-0 font-medium", line.tone)}>{line.label}</span>
+              <div key={line.label}>
+                <span className={cn("font-medium", line.tone)}>{line.label}</span>
+                <span className="text-dim"> &gt; </span>
                 <span className="text-dim">{line.text}</span>
               </div>
             ))}
           </div>
         </div>
 
-        <div className="mt-auto pt-5">
+        <div className="mt-5">
           <div className="text-xs font-medium text-dim">写回长期记忆</div>
-          <div className="mt-2 flex flex-wrap gap-1.5">
+          <div className="mt-3 flex flex-wrap gap-2">
             {module.writeback.map((tag) => (
-              <span key={tag} className={cn("rounded-md px-2.5 py-1 text-xs font-medium", module.chipClass)}>
+              <span key={tag} className={cn("rounded-full px-2.5 py-1 text-xs font-medium", module.chipClass)}>
                 {tag}
               </span>
             ))}
@@ -819,40 +958,43 @@ function CenterMemoryCard({ activeModule, mobile = false }) {
   const ActiveIcon = activeModule.icon;
 
   return (
-    <Card className="rounded-xl border-primary/25 bg-card">
+    <Card
+      className={cn(
+        "rounded-[28px] border-primary/18 bg-card/96 shadow-[0_26px_90px_rgba(245,158,11,0.14)] backdrop-blur-sm",
+        !mobile && "animate-glow-pulse"
+      )}
+    >
       <CardContent className="p-4">
-        <div className="inline-flex items-center gap-1.5 text-xs font-medium text-primary">
-          <Repeat size={12} />
+        <div className="inline-flex items-center gap-1.5 rounded-full border border-primary/20 bg-primary/10 px-2.5 py-0.5 text-[11px] font-medium text-primary">
+          <Repeat size={11} />
           长期记忆
         </div>
 
-        <h3 className={cn("mt-2 font-display font-bold tracking-tight text-text", mobile ? "text-base" : "text-sm")}>
-          三层记忆跨场次共用
+        <h3 className={cn("mt-3 font-display font-bold leading-tight tracking-tight", mobile ? "text-xl" : "text-base")}>
+          统一保存你的面试轨迹
         </h3>
 
-        <div className="mt-3 space-y-1.5 text-xs">
-          {[
-            { name: "当前场景", hint: "简历 · JD · 对话" },
-            { name: "主题掌握度", hint: "得分 · 遗漏 · SM-2" },
-            { name: "长期画像", hint: "弱点 · 表达 · 规律" },
-          ].map((layer) => (
+        <div className="mt-3 grid gap-1.5">
+          {["Session Context", "Topic Mastery", "Global Profile"].map((item) => (
             <div
-              key={layer.name}
-              className="flex items-center justify-between gap-2 rounded-lg border border-border/75 bg-bg/85 px-2.5 py-1.5"
+              key={item}
+              className="rounded-xl border border-border/80 bg-bg/85 px-3 py-1.5 text-xs text-dim shadow-sm"
             >
-              <span className="font-medium text-text">{layer.name}</span>
-              <span className="text-[11px] text-dim">{layer.hint}</span>
+              {item}
             </div>
           ))}
         </div>
 
-        <div className="mt-3 rounded-lg border border-border/70 bg-bg/85 px-2.5 py-2">
-          <div className="text-[11px] text-dim">当前联动环节</div>
-          <div className="mt-1 flex items-center gap-2">
-            <div className={cn("flex h-6 w-6 items-center justify-center rounded-md", activeModule.iconClass)}>
-              <ActiveIcon size={12} />
+        <div className="mt-3 rounded-xl border border-border/80 bg-bg/85 p-2.5 shadow-sm">
+          <div className="text-[10px] uppercase tracking-[0.2em] text-dim">当前正在驱动</div>
+          <div className="mt-1.5 flex items-center gap-2">
+            <div className={cn("flex h-7 w-7 items-center justify-center rounded-lg", activeModule.iconClass)}>
+              <ActiveIcon size={13} />
             </div>
-            <span className={cn("text-xs font-semibold", activeModule.accentText)}>{activeModule.title}</span>
+            <div>
+              <div className={cn("text-xs font-semibold", activeModule.accentText)}>{activeModule.title}</div>
+              <div className="text-[11px] text-dim">{activeModule.headline}</div>
+            </div>
           </div>
         </div>
       </CardContent>
@@ -860,7 +1002,7 @@ function CenterMemoryCard({ activeModule, mobile = false }) {
   );
 }
 
-/* ── 真实工作台预览：与深色界面同源，取代割裂的拍立得墙 ── */
+/* ── 工作台核心视图 ── */
 function ProductShowcase() {
   const [activeTab, setActiveTab] = useState("profile");
   const current = PREVIEW_TABS.find((tab) => tab.key === activeTab) || PREVIEW_TABS[0];
@@ -870,7 +1012,7 @@ function ProductShowcase() {
       <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
         <div
           role="tablist"
-          aria-label="工作台场景预览"
+          aria-label="工作台核心视图"
           className="inline-flex flex-wrap gap-1 rounded-xl border border-border/75 bg-card/80 p-1"
         >
           {PREVIEW_TABS.map((tab) => {
@@ -1132,10 +1274,10 @@ function JobPrepPreviewSurface() {
 
 function SectionHeading({ label, title, desc }) {
   return (
-    <div className="max-w-3xl">
-      <div className="text-xs font-semibold text-primary">{label}</div>
-      <h2 className="mt-2.5 font-serif text-2xl font-bold tracking-normal text-text md:text-4xl">{title}</h2>
-      <p className="mt-3.5 text-sm leading-7 text-dim md:text-base">{desc}</p>
+    <div className="max-w-4xl">
+      <div className="text-sm font-medium text-primary">{label}</div>
+      <h2 className="mt-3 text-2xl font-serif font-bold tracking-normal md:text-4xl">{title}</h2>
+      <p className="mt-4 text-sm leading-7 text-dim md:text-base">{desc}</p>
     </div>
   );
 }

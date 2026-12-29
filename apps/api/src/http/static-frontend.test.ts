@@ -27,4 +27,28 @@ describe('packaged frontend host', () => {
     expect((await app.request('/api/missing')).status).toBe(404)
     expect((await app.request('/%2e%2e%2fsecret.txt')).status).toBe(404)
   })
+
+  test('supports HTTP byte Range requests for media streaming', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'techspar-web-range-')); roots.push(root)
+    await mkdir(join(root, 'assets'))
+    await Bun.write(join(root, 'assets/intro.mp4'), '0123456789abcdef')
+    const app = new OpenAPIHono()
+    registerStaticFrontend(app, root)
+
+    const partial = await app.request('/assets/intro.mp4', { headers: { range: 'bytes=0-3' } })
+    expect(partial.status).toBe(206)
+    expect(partial.headers.get('accept-ranges')).toBe('bytes')
+    expect(partial.headers.get('content-range')).toBe('bytes 0-3/16')
+    expect(partial.headers.get('content-length')).toBe('4')
+    expect(await partial.text()).toBe('0123')
+
+    const openEnd = await app.request('/assets/intro.mp4', { headers: { range: 'bytes=12-' } })
+    expect(openEnd.status).toBe(206)
+    expect(openEnd.headers.get('content-range')).toBe('bytes 12-15/16')
+    expect(await openEnd.text()).toBe('cdef')
+
+    const invalid = await app.request('/assets/intro.mp4', { headers: { range: 'bytes=99-120' } })
+    expect(invalid.status).toBe(416)
+    expect(invalid.headers.get('content-range')).toBe('bytes */16')
+  })
 })
