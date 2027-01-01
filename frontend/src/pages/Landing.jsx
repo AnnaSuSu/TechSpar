@@ -6,8 +6,10 @@ import {
   BookOpen,
   Brain,
   BriefcaseBusiness,
+  Check,
   ChevronDown,
   Clock3,
+  Copy,
   Download,
   FileText,
   Globe,
@@ -36,6 +38,12 @@ import heroIntro from "../assets/hero-intro.mp4";
 import storyRemember from "../assets/story-remember.jpg";
 import storyAdapt from "../assets/story-adapt.jpg";
 import storyCompanion from "../assets/story-companion.jpg";
+import momentDrill from "../assets/moment-01-drill.jpg";
+import momentResume from "../assets/moment-02-resume.jpg";
+import momentJd from "../assets/moment-03-jd.jpg";
+import momentCopilot from "../assets/moment-04-copilot.jpg";
+import momentReview from "../assets/moment-05-review.jpg";
+import ctaFigure from "../assets/cta-figure.jpg";
 
 /** 赞助页。托管版的服务器与模型推理费用由此支撑。 */
 const SPONSOR_URL = "https://ifdian.net/a/techspar";
@@ -208,25 +216,28 @@ const STAGE_ACTS = [
     key: "profile",
     index: "01",
     tab: "长期能力画像",
+    scene: momentDrill,
     titlePrefix: "把每次失分沉淀成",
     titleAccent: "可追踪的能力画像",
-    summary: "分散在专项训练、简历面试与录音复盘里的错因、掌握度与复习周期，自动汇入同一处。",
+    summary: "专项训练、简历面试与录音复盘里的错因、掌握度与复习周期，自动汇入同一处。",
   },
   {
     key: "copilot",
     index: "02",
     tab: "实时 Copilot",
-    titlePrefix: "把全部准备带进现场，",
+    scene: momentCopilot,
+    titlePrefix: "带全套准备进场，",
     titleAccent: "提前半步预测追问",
-    summary: "桌面端分离采集面试官与你的语音，结合历史画像与 JD 策略树，实时给出追问预测与回答骨架。",
+    summary: "桌面端分离采集面试官与你的语音，沿高危路径实时给出追问预测与回答骨架。",
   },
   {
     key: "job-prep",
     index: "03",
     tab: "JD 作战图",
-    titlePrefix: "把岗位、简历与弱点",
-    titleAccent: "对齐到同一张作战图",
-    summary: "输入目标 JD 后直接标出高危考点、优先拿来讲的项目经历和面试前最该补齐的短板。",
+    scene: momentJd,
+    titlePrefix: "岗位、简历与弱点",
+    titleAccent: "对齐同一张作战图",
+    summary: "输入目标 JD 直接标出高危考点、优先拿来讲的经历，以及面试前最该补齐的短板。",
   },
 ];
 
@@ -415,14 +426,14 @@ export default function Landing() {
             <img
               src={heroArt}
               alt=""
-              className="h-full w-full object-cover object-center"
+              className="h-full w-full object-cover object-[50%_22%]"
             />
             {showHeroVideo && (
               <video
                 ref={heroVideoRef}
                 src={heroIntro}
                 className={cn(
-                  "absolute inset-0 h-full w-full object-cover object-center transition-opacity duration-700",
+                  "absolute inset-0 h-full w-full object-cover object-[50%_28%] transition-opacity duration-700",
                   heroVideoReady && !heroVideoDone ? "opacity-100" : "opacity-0"
                 )}
                 poster={heroArt}
@@ -437,23 +448,23 @@ export default function Landing() {
                 onError={() => setHeroVideoDone(true)}
               />
             )}
-            <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_center,rgba(9,9,11,0.2)_0%,rgba(9,9,11,0.08)_45%,rgba(9,9,11,0.5)_100%)]" />
-            <div className="absolute inset-0 bg-gradient-to-t from-bg via-transparent to-bg/20" />
+            <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_center,rgba(9,9,11,0.12)_0%,rgba(9,9,11,0.06)_48%,rgba(9,9,11,0.48)_100%)]" />
+            <div className="absolute inset-0 bg-[linear-gradient(to_top,#09090b_0%,rgba(9,9,11,0.88)_22%,rgba(9,9,11,0.36)_42%,rgba(9,9,11,0.04)_66%,rgba(9,9,11,0.52)_100%)]" />
           </div>
 
-          <div className="relative z-10 mx-auto flex max-w-4xl flex-1 flex-col items-center justify-end px-6 pt-[72px] pb-12 text-center">
-            <h1 className="text-4xl font-serif font-bold leading-tight tracking-normal md:text-5xl lg:text-6xl md:leading-[1.15] animate-fade-in-up">
+          <div className="relative z-10 mx-auto flex max-w-4xl flex-1 flex-col items-center justify-end px-6 pt-[72px] pb-7 text-center md:pb-9">
+            <h1 className="text-4xl font-serif font-bold leading-tight tracking-normal drop-shadow-[0_4px_24px_rgba(0,0,0,0.65)] md:text-5xl lg:text-6xl md:leading-[1.14] animate-fade-in-up">
               把技术面试做成
-              <span className="hero-gradient-text mt-3 block bg-gradient-to-r from-ai-glow via-primary to-orange bg-clip-text text-transparent">
+              <span className="hero-gradient-text mt-2 block bg-gradient-to-r from-ai-glow via-primary to-orange bg-clip-text text-transparent">
                 一条持续进化的闭环
               </span>
             </h1>
 
-            <p className="mt-9 max-w-xl text-base leading-8 tracking-[0.04em] text-dim md:text-lg animate-fade-in-up [animation-delay:0.1s]">
+            <p className="mt-5 max-w-xl text-base leading-8 tracking-[0.04em] text-dim md:text-lg animate-fade-in-up [animation-delay:0.1s]">
               训练、实战和复盘共用一套长期记忆，<span className="font-medium text-text">越练越懂你</span>。
             </p>
 
-            <div className="mt-12 flex flex-col items-center gap-4 sm:flex-row animate-fade-in-up [animation-delay:0.2s]">
+            <div className="mt-7 flex flex-col items-center gap-4 sm:flex-row animate-fade-in-up [animation-delay:0.2s]">
               <Button variant="gradient" size="lg" onClick={() => navigate("/login")}>
                 {landingOverrides?.heroCtaLabel || "在线体验"}
                 <ArrowRight size={16} />
@@ -469,7 +480,7 @@ export default function Landing() {
             </div>
           </div>
 
-          <div className="relative z-10 flex justify-center pb-10 animate-fade-in [animation-delay:0.5s]">
+          <div className="relative z-10 flex justify-center pb-6 animate-fade-in [animation-delay:0.5s]">
             <button
               type="button"
               onClick={() => scrollTo("story")}
@@ -526,121 +537,72 @@ export default function Landing() {
 
         <MemoryReceiptContrast />
 
-        <section id="start" ref={startRef} className="scroll-reveal border-t border-border/50 px-6 pb-8 pt-20 md:px-10 md:pt-28">
-          <div className="mx-auto max-w-7xl">
-            <div className="reveal-item flex flex-col gap-6 md:flex-row md:items-end md:justify-between" style={revealStyle(0.04)}>
-              <SectionHeading
-                label="使用方式"
-                title={landingOverrides?.startTitle || "在线体验、桌面实战，或部署在自己机器上"}
-                desc={landingOverrides?.startDesc || "按你的备面阶段选择入口。Web 端覆盖完整训练闭环，桌面端额外提供实时双路音频 Copilot。"}
-              />
-              <a
-                href={REPO_URL}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex shrink-0 items-center gap-1.5 self-start rounded-full border border-border/75 bg-card/70 px-4 py-2 text-xs font-medium text-dim transition-colors hover:border-primary/40 hover:text-text md:self-auto"
-              >
-                开源仓库
-                <ArrowUpRight size={13} />
-              </a>
-            </div>
-
-            <div className="reveal-item mt-12 border-b border-border/60" style={revealStyle(0.1)}>
-              {START_MODES.map((item) => {
-                const Icon = item.icon;
-                return (
-                  <div
-                    key={item.key}
-                    className="entry-band group grid gap-5 border-t border-border/60 py-7 transition-colors hover:bg-white/[0.02] md:grid-cols-[240px_minmax(0,1fr)_auto] md:items-center md:gap-8 md:px-4"
-                  >
-                    <div className="flex items-start gap-3.5">
-                      <span className="mt-1 font-mono text-xs tabular-nums text-dim/70">{item.step}</span>
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                          <Icon size={16} className="shrink-0 text-primary" />
-                          <h3 className="text-lg font-display font-semibold tracking-tight text-text">
-                            {item.title}
-                          </h3>
-                        </div>
-                        <div className="mt-1.5 font-mono text-[11px] text-dim">{item.tag}</div>
-                      </div>
-                    </div>
-
-                    <div className="min-w-0">
-                      <p className="text-sm leading-7 text-dim">{item.desc}</p>
-                      <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] text-dim/75">
-                        {item.highlights.map((feat, idx) => (
-                          <span key={feat} className="inline-flex items-center gap-3">
-                            {idx > 0 && <span className="text-border">·</span>}
-                            <span>{feat}</span>
-                          </span>
-                        ))}
-                      </div>
-                    </div>
-
-                    <div className="flex md:justify-end">
-                      {item.internalTo ? (
-                        <button
-                          type="button"
-                          onClick={() => navigate(item.internalTo)}
-                          className="inline-flex items-center gap-1.5 rounded-full border border-primary/35 bg-primary/12 px-4 py-2 text-sm font-medium text-primary transition-all group-hover:border-primary/60 group-hover:bg-primary/18"
-                        >
-                          {item.actionLabel}
-                          <ArrowRight size={14} className="transition-transform group-hover:translate-x-0.5" />
-                        </button>
-                      ) : (
-                        <a
-                          href={item.href}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1.5 rounded-full border border-border/80 bg-card/70 px-4 py-2 text-sm font-medium text-text transition-all hover:border-primary/45 hover:text-primary"
-                        >
-                          {item.actionLabel}
-                          <ArrowUpRight size={14} className="transition-transform group-hover:-translate-y-0.5 group-hover:translate-x-0.5" />
-                        </a>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        </section>
+        <StartModesBento startRef={startRef} navigate={navigate} />
 
         <section
           ref={closingRef}
-          className="scroll-reveal closing-band relative overflow-hidden border-t border-border/50 px-6 py-24 text-center md:px-10 md:py-32"
+          className="scroll-reveal closing-band relative overflow-hidden border-t border-white/[0.08] px-6 py-20 md:px-10 md:py-24"
         >
-          <div className="relative z-10 mx-auto max-w-3xl">
-            <h2 className="reveal-item font-serif text-3xl font-bold leading-tight text-text md:text-5xl md:leading-[1.16]" style={revealStyle(0.04)}>
-              把下一场面试，
-              <span className="hero-gradient-text mt-2 block bg-gradient-to-r from-ai-glow via-primary to-orange bg-clip-text text-transparent">
-                变成有积累的训练
-              </span>
-            </h2>
+          <div className="closing-glow" aria-hidden="true" />
+          <div className="relative z-10 mx-auto grid max-w-7xl items-center gap-10 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,0.85fr)] lg:gap-12">
+            <div className="text-center lg:text-left">
+              <div className="reveal-item font-mono text-xs uppercase tracking-[0.24em] text-primary" style={revealStyle(0.02)}>
+                Ready For The Next Round
+              </div>
+              <h2
+                className="reveal-item mt-4 font-serif text-3xl font-bold leading-tight text-text md:text-5xl lg:text-[54px] lg:leading-[1.14]"
+                style={revealStyle(0.06)}
+              >
+                把下一场面试，
+                <span className="hero-gradient-text mt-2 block bg-gradient-to-r from-ai-glow via-primary to-orange bg-clip-text text-transparent">
+                  变成有积累的训练
+                </span>
+              </h2>
 
-            <div className="reveal-item closing-formula mx-auto mt-8 inline-flex max-w-full items-center gap-2.5 rounded-xl border border-border/80 bg-[#101014]/90 px-4 py-3 font-mono text-xs text-text shadow-[0_12px_40px_rgba(0,0,0,0.35)] sm:px-5 sm:text-sm" style={revealStyle(0.1)}>
-              <span className="text-primary" aria-hidden="true">&gt;</span>
-              <code className="closing-formula-code truncate sm:overflow-visible">
-                简历 + 长期画像 + 真实复盘 = <strong className="font-semibold text-primary">下一轮精准追问</strong>
-              </code>
+              <div
+                className="reveal-item closing-formula mt-8 inline-flex max-w-full items-center gap-2.5 rounded-xl border border-primary/25 bg-[#111116]/90 px-4 py-3 font-mono text-xs text-text shadow-[0_18px_50px_rgba(0,0,0,0.55)] backdrop-blur-md sm:px-5 sm:text-sm"
+                style={revealStyle(0.11)}
+              >
+                <span className="text-primary" aria-hidden="true">&gt;</span>
+                <code className="closing-formula-code truncate sm:overflow-visible">
+                  简历 + 长期画像 + 真实复盘 = <strong className="font-semibold text-primary">下一轮精准追问</strong>
+                </code>
+              </div>
+
+              <p
+                className="reveal-item mx-auto mt-5 max-w-xl text-sm leading-7 text-dim md:text-base lg:mx-0"
+                style={revealStyle(0.15)}
+              >
+                {landingOverrides?.closingDesc || "登录后配好模型 API Key 即可开练，或直接下载桌面客户端开启实时面试辅助。"}
+              </p>
+
+              <div
+                className="reveal-item mt-9 flex flex-col items-center justify-center gap-3.5 sm:flex-row lg:justify-start"
+                style={revealStyle(0.19)}
+              >
+                <Button variant="gradient" size="lg" className="rounded-full px-7 shadow-[0_12px_36px_rgba(245,158,11,0.28)]" onClick={() => navigate("/login")}>
+                  {landingOverrides?.closingPrimaryLabel || "在线体验"}
+                  <ArrowRight size={16} />
+                </Button>
+                <Button variant="outline" size="lg" className="rounded-full border-white/15 bg-white/[0.03] px-6 backdrop-blur-sm hover:border-primary/45" asChild>
+                  <a href={RELEASES_URL} target="_blank" rel="noopener noreferrer">
+                    <Download size={15} />
+                    下载桌面端
+                  </a>
+                </Button>
+              </div>
             </div>
 
-            <p className="reveal-item mx-auto mt-5 max-w-xl text-sm leading-7 text-dim md:text-base" style={revealStyle(0.14)}>
-              {landingOverrides?.closingDesc || "登录后配好模型 API Key 即可开练，或直接下载桌面客户端开启实时面试辅助。"}
-            </p>
-
-            <div className="reveal-item mt-9 flex flex-col items-center justify-center gap-3.5 sm:flex-row" style={revealStyle(0.18)}>
-              <Button variant="gradient" size="lg" className="rounded-full px-7" onClick={() => navigate("/login")}>
-                {landingOverrides?.closingPrimaryLabel || "在线体验"}
-                <ArrowRight size={16} />
-              </Button>
-              <Button variant="outline" size="lg" className="rounded-full px-6" asChild>
-                <a href={RELEASES_URL} target="_blank" rel="noopener noreferrer">
-                  <Download size={15} />
-                  下载桌面端
-                </a>
-              </Button>
+            <div className="reveal-item relative mx-auto w-full max-w-[440px] lg:ml-auto lg:mr-0" style={revealStyle(0.14)}>
+              <div className="closing-figure-aura" aria-hidden="true" />
+              <div className="closing-figure-frame relative aspect-[4/5] w-full overflow-hidden">
+                <img
+                  src={ctaFigure}
+                  alt=""
+                  loading="lazy"
+                  className="h-full w-full object-cover object-top"
+                />
+              </div>
             </div>
           </div>
         </section>
@@ -1120,10 +1082,10 @@ function CenterMemoryCard({ activeModule, mobile = false }) {
   );
 }
 
-/* ── 工作台三幕滚动舞台：桌面端 sticky 跟随滚动切幕，也支持底部进度条直切 ── */
+/* ── 工作台三幕滚动舞台：实景光影底图 + 连续滚动 3D 视差镜头 + 多层悬浮平面 ── */
 function ShowcaseStage() {
   const trackRef = useRef(null);
-  const [scrollState, setScrollState] = useState({ activeIndex: 0, progress: 0 });
+  const [scrollState, setScrollState] = useState({ activeIndex: 0, progress: 0, local: 0.45 });
   const [manualIndex, setManualIndex] = useState(0);
   const [stickyEnabled, setStickyEnabled] = useState(false);
 
@@ -1151,8 +1113,10 @@ function ShowcaseStage() {
         const total = el.offsetHeight - window.innerHeight;
         if (total <= 0) return;
         const progress = Math.min(Math.max(-el.getBoundingClientRect().top / total, 0), 0.9999);
-        const activeIndex = Math.min(STAGE_ACTS.length - 1, Math.floor(progress * STAGE_ACTS.length));
-        setScrollState({ activeIndex, progress });
+        const scaled = progress * STAGE_ACTS.length;
+        const activeIndex = Math.min(STAGE_ACTS.length - 1, Math.floor(scaled));
+        const local = Math.min(Math.max(scaled - activeIndex, 0), 1);
+        setScrollState({ activeIndex, progress, local });
       });
     };
     window.addEventListener("scroll", onScroll, { passive: true });
@@ -1165,6 +1129,25 @@ function ShowcaseStage() {
 
   const activeIndex = stickyEnabled ? scrollState.activeIndex : manualIndex;
   const current = STAGE_ACTS[activeIndex] || STAGE_ACTS[0];
+  const local = stickyEnabled ? scrollState.local : 0.45;
+
+  // 连续滚动驱动的 3D 镜头参数：进入微仰 -> 居中聚焦 -> 滑出前倾
+  const centered = local - 0.5;
+  const camStyle = stickyEnabled
+    ? {
+        "--cam-rx": `${(4 - local * 7).toFixed(2)}deg`,
+        "--cam-ry": `${(-3.5 + local * 7).toFixed(2)}deg`,
+        "--cam-scale": (0.985 + (1 - Math.abs(centered) * 2) * 0.025).toFixed(3),
+        "--float-y": `${(centered * -26).toFixed(1)}px`,
+        "--bg-scale": (1.03 + local * 0.05).toFixed(3),
+      }
+    : {
+        "--cam-rx": "0deg",
+        "--cam-ry": "0deg",
+        "--cam-scale": 1,
+        "--float-y": "0px",
+        "--bg-scale": 1.03,
+      };
 
   const selectAct = useCallback(
     (index) => {
@@ -1175,7 +1158,7 @@ function ShowcaseStage() {
       const total = el.offsetHeight - window.innerHeight;
       if (total <= 0) return;
       const top = el.getBoundingClientRect().top + window.scrollY;
-      const targetProgress = (index + 0.16) / STAGE_ACTS.length;
+      const targetProgress = (index + 0.35) / STAGE_ACTS.length;
       window.scrollTo({ top: top + targetProgress * total, behavior: "smooth" });
     },
     [stickyEnabled],
@@ -1186,69 +1169,95 @@ function ShowcaseStage() {
       id="preview"
       ref={trackRef}
       className={cn(
-        "showcase-track relative border-t border-border/50",
-        stickyEnabled ? "h-[265svh]" : "py-20 md:py-24",
+        "showcase-track relative border-t border-white/[0.06]",
+        stickyEnabled ? "h-[280svh]" : "py-20 md:py-24",
       )}
     >
       <div
         className={cn(
-          "mx-auto flex w-full max-w-7xl flex-col px-6 md:px-10",
+          "relative overflow-hidden",
           stickyEnabled
-            ? "sticky top-[72px] h-[calc(100svh-72px)] justify-between py-7 lg:py-9"
-            : "gap-8",
+            ? "sticky top-[64px] flex h-[calc(100svh-64px)] flex-col justify-between"
+            : "",
         )}
+        style={camStyle}
       >
-        <div className="mx-auto max-w-3xl text-center">
-          <div className="font-mono text-xs uppercase tracking-[0.22em] text-primary">
-            工作台 · {current.index} / 0{STAGE_ACTS.length}
-          </div>
-          <h2
-            key={current.key}
-            className="stage-title-enter mt-3 font-serif text-3xl font-bold leading-tight tracking-normal text-text md:text-5xl md:leading-[1.15]"
-          >
-            {current.titlePrefix}
-            <span className="mt-1 block text-primary sm:mt-0 sm:inline">{current.titleAccent}</span>
-          </h2>
-          <p className="mx-auto mt-3 max-w-2xl text-sm leading-7 text-dim md:text-base">{current.summary}</p>
+        {/* 实景氛围层：随三幕平滑交叉淡入淡出，与上半段暖琥珀电影感一脉相承 */}
+        <div className="pointer-events-none absolute inset-0" aria-hidden="true">
+          {STAGE_ACTS.map((act, idx) => (
+            <img
+              key={act.key}
+              src={act.scene}
+              alt=""
+              loading="lazy"
+              className={cn(
+                "stage-scene-photo absolute inset-0 h-full w-full object-cover object-center transition-opacity duration-700",
+                idx === activeIndex ? "opacity-48" : "opacity-0",
+              )}
+            />
+          ))}
+          <div className="absolute inset-0 bg-[radial-gradient(ellipse_78%_68%_at_50%_46%,rgba(245,158,11,0.18),rgba(9,9,11,0.56)_56%,rgba(9,9,11,0.96)_100%)]" />
+          <div className="absolute inset-0 bg-gradient-to-b from-bg via-bg/30 to-bg" />
+          <div className="stage-floor-grid" />
         </div>
 
-        <div className="stage-scene relative flex min-h-0 flex-1 items-center justify-center py-4 lg:py-6">
-          <div className="stage-backdrop" aria-hidden="true" />
-          <div key={current.key} className="stage-act-enter relative z-10 w-full max-w-5xl">
-            {current.key === "profile" && <ProfileStageAct />}
-            {current.key === "copilot" && <CopilotStageAct />}
-            {current.key === "job-prep" && <JobPrepStageAct />}
+        <div
+          className={cn(
+            "relative z-10 mx-auto flex w-full max-w-7xl flex-1 flex-col px-6 md:px-10",
+            stickyEnabled ? "justify-between py-7 lg:py-8" : "gap-8",
+          )}
+        >
+          <div className="mx-auto max-w-4xl text-center">
+            <div className="font-mono text-xs uppercase tracking-[0.24em] text-primary">
+              工作台 · {current.index} / 0{STAGE_ACTS.length}
+            </div>
+            <h2
+              key={current.key}
+              className="stage-title-enter mt-2.5 text-balance font-serif text-3xl font-bold leading-tight tracking-normal text-text drop-shadow-[0_4px_24px_rgba(0,0,0,0.65)] md:text-4xl lg:text-[44px] lg:leading-[1.18]"
+            >
+              {current.titlePrefix}
+              <span className="mt-1 block text-primary sm:mt-0 sm:inline">{current.titleAccent}</span>
+            </h2>
+            <p className="mx-auto mt-2.5 max-w-2xl text-balance text-sm leading-7 text-dim md:text-base">{current.summary}</p>
           </div>
-        </div>
 
-        <div className="stage-controls flex items-center justify-center gap-3 sm:gap-6" role="tablist" aria-label="工作台三幕展示">
-          {STAGE_ACTS.map((act, idx) => {
-            const isActive = idx === activeIndex;
-            const segmentProgress = stickyEnabled
-              ? Math.min(Math.max(scrollState.progress * STAGE_ACTS.length - idx, 0), 1)
-              : isActive
-                ? 1
-                : 0;
-            return (
-              <button
-                key={act.key}
-                type="button"
-                role="tab"
-                aria-selected={isActive}
-                onClick={() => selectAct(idx)}
-                style={{ "--seg-progress": segmentProgress }}
-                className={cn(
-                  "stage-tab relative flex min-h-[42px] flex-1 max-w-[176px] items-center justify-center gap-2 px-2 text-xs font-medium transition-colors sm:text-sm",
-                  isActive ? "text-text" : "text-dim hover:text-text/85",
-                )}
-              >
-                <span className={cn("font-mono text-[11px]", isActive ? "text-primary" : "text-dim/60")}>
-                  {act.index}
-                </span>
-                <span className="truncate">{act.tab}</span>
-              </button>
-            );
-          })}
+          <div className="stage-camera-wrap relative flex min-h-0 flex-1 items-center justify-center py-4 lg:py-5">
+            <div key={current.key} className="stage-camera-rig relative z-10 w-full max-w-5xl">
+              {current.key === "profile" && <ProfileStageAct />}
+              {current.key === "copilot" && <CopilotStageAct />}
+              {current.key === "job-prep" && <JobPrepStageAct />}
+            </div>
+          </div>
+
+          <div className="stage-controls flex items-center justify-center gap-3 sm:gap-6" role="tablist" aria-label="工作台三幕展示">
+            {STAGE_ACTS.map((act, idx) => {
+              const isActive = idx === activeIndex;
+              const segmentProgress = stickyEnabled
+                ? Math.min(Math.max(scrollState.progress * STAGE_ACTS.length - idx, 0), 1)
+                : isActive
+                  ? 1
+                  : 0;
+              return (
+                <button
+                  key={act.key}
+                  type="button"
+                  role="tab"
+                  aria-selected={isActive}
+                  onClick={() => selectAct(idx)}
+                  style={{ "--seg-progress": segmentProgress }}
+                  className={cn(
+                    "stage-tab relative flex min-h-[42px] flex-1 max-w-[186px] items-center justify-center gap-2 px-2 text-xs font-medium transition-colors sm:text-sm",
+                    isActive ? "text-text" : "text-dim hover:text-text/85",
+                  )}
+                >
+                  <span className={cn("font-mono text-[11px]", isActive ? "text-primary" : "text-dim/60")}>
+                    {act.index}
+                  </span>
+                  <span className="truncate">{act.tab}</span>
+                </button>
+              );
+            })}
+          </div>
         </div>
       </div>
     </section>
@@ -1263,21 +1272,22 @@ function ProfileStageAct() {
   ];
 
   return (
-    <div className="stage-surface grid gap-8 rounded-[26px] border border-white/[0.08] bg-[#0e0e12]/90 p-6 backdrop-blur-md lg:grid-cols-[minmax(0,1.25fr)_minmax(0,0.95fr)] lg:gap-10 lg:p-8">
-      <div className="flex flex-col justify-between gap-6">
+    <div className="relative grid gap-6 lg:grid-cols-[minmax(0,1.22fr)_minmax(0,0.92fr)] lg:items-start">
+      {/* 主前景玻璃甲板：带顶部高光镜面边与深阴影 */}
+      <div className="obsidian-plane relative overflow-hidden rounded-[26px] p-6 lg:p-7">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] pb-4">
           <div className="flex items-center gap-2 text-sm font-medium text-text">
             <Clock3 size={15} className="text-primary" />
             <span>今日到期复习</span>
             <span className="font-mono text-primary">3 项</span>
           </div>
-          <div className="flex flex-wrap gap-2 font-mono text-[11px] text-dim">
-            <span className="rounded-md border border-primary/25 bg-primary/10 px-2 py-0.5 text-primary">RAG · 召回评估</span>
-            <span className="rounded-md border border-white/10 bg-white/[0.03] px-2 py-0.5">Redis · 缓存击穿</span>
+          <div className="flex flex-wrap gap-2 font-mono text-[11px]">
+            <span className="rounded-md border border-primary/35 bg-primary/15 px-2.5 py-0.5 text-primary">RAG · 召回评估</span>
+            <span className="rounded-md border border-white/12 bg-white/[0.05] px-2.5 py-0.5 text-dim">Redis · 缓存击穿</span>
           </div>
         </div>
 
-        <div className="space-y-5">
+        <div className="mt-6 space-y-5">
           {domains.map((d, idx) => (
             <div key={d.name}>
               <div className="flex items-baseline justify-between gap-3 text-sm">
@@ -1287,10 +1297,10 @@ function ProfileStageAct() {
                 </div>
                 <div className="flex items-center gap-3 font-mono text-xs tabular-nums">
                   {d.weak > 0 && <span className="text-red">待补 {d.weak}</span>}
-                  <span className="text-sm font-semibold text-text">{d.score}</span>
+                  <span className="text-base font-semibold text-text">{d.score}</span>
                 </div>
               </div>
-              <div className="mt-2 h-2 overflow-hidden rounded-full bg-white/[0.07]">
+              <div className="mt-2.5 h-2.5 overflow-hidden rounded-full bg-white/[0.08]">
                 <div
                   className={cn("stage-bar h-full rounded-full", d.barClass)}
                   style={{ width: `${d.score}%`, "--bar-delay": `${idx * 110}ms` }}
@@ -1300,15 +1310,15 @@ function ProfileStageAct() {
           ))}
         </div>
 
-        <div className="grid grid-cols-3 divide-x divide-white/[0.08] border-t border-white/[0.08] pt-4">
+        <div className="mt-7 grid grid-cols-3 divide-x divide-white/[0.08] border-t border-white/[0.08] pt-5">
           {[
             { label: "累计训练", value: "14 场" },
             { label: "综合均分", value: "7.6 / 10" },
             { label: "近三场提升", value: "+0.8", accent: "text-green" },
           ].map((stat, idx) => (
-            <div key={stat.label} className={cn(idx > 0 && "pl-4")}>
+            <div key={stat.label} className={cn(idx > 0 && "pl-5")}>
               <div className="font-mono text-[11px] text-dim">{stat.label}</div>
-              <div className={cn("mt-1 font-mono text-lg font-semibold tabular-nums sm:text-xl", stat.accent || "text-text")}>
+              <div className={cn("mt-1 font-mono text-xl font-semibold tabular-nums sm:text-2xl", stat.accent || "text-text")}>
                 {stat.value}
               </div>
             </div>
@@ -1316,60 +1326,64 @@ function ProfileStageAct() {
         </div>
       </div>
 
-      <div className="flex flex-col justify-between gap-6 border-t border-white/[0.08] pt-6 lg:border-l lg:border-t-0 lg:pl-9 lg:pt-0">
-        <div>
+      {/* 右侧独立错落浮层：向上偏移 + 独立悬浮洞察卡片打破单框平铺 */}
+      <div className="flex flex-col gap-5 lg:-mt-4">
+        <div className="obsidian-plane relative overflow-hidden rounded-[24px] p-6">
           <div className="flex items-center justify-between text-sm font-medium text-text">
             <span className="inline-flex items-center gap-1.5">
               <TrendingUp size={15} className="text-primary" />
               近 6 场评分轨迹
             </span>
-            <span className="font-mono text-xs text-primary">5.8 → 8.1</span>
+            <span className="font-mono text-xs font-semibold text-primary">5.8 → 8.1</span>
           </div>
-          <svg viewBox="0 0 360 116" className="mt-4 h-32 w-full" aria-hidden="true">
+          <svg viewBox="0 0 360 124" className="mt-4 h-32 w-full" aria-hidden="true">
             <defs>
               <linearGradient id="stage-curve-fill" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor="rgba(245,158,11,0.28)" />
+                <stop offset="0%" stopColor="rgba(245,158,11,0.38)" />
                 <stop offset="100%" stopColor="rgba(245,158,11,0)" />
               </linearGradient>
             </defs>
-            <line x1="0" y1="24" x2="360" y2="24" stroke="rgba(255,255,255,0.06)" />
-            <line x1="0" y1="60" x2="360" y2="60" stroke="rgba(255,255,255,0.06)" />
-            <line x1="0" y1="96" x2="360" y2="96" stroke="rgba(255,255,255,0.06)" />
+            <line x1="0" y1="24" x2="360" y2="24" stroke="rgba(255,255,255,0.07)" />
+            <line x1="0" y1="62" x2="360" y2="62" stroke="rgba(255,255,255,0.07)" />
+            <line x1="0" y1="100" x2="360" y2="100" stroke="rgba(255,255,255,0.07)" />
             <path
-              d="M14 86 L80 75 L146 66 L212 52 L278 38 L344 20 L344 108 L14 108 Z"
+              d="M14 90 L80 78 L146 68 L212 52 L278 36 L344 18 L344 114 L14 114 Z"
               fill="url(#stage-curve-fill)"
             />
             <path
-              d="M14 86 L80 75 L146 66 L212 52 L278 38 L344 20"
+              d="M14 90 L80 78 L146 68 L212 52 L278 36 L344 18"
               fill="none"
               stroke="#f59e0b"
-              strokeWidth="2.5"
+              strokeWidth="2.8"
               strokeLinecap="round"
               strokeLinejoin="round"
               className="stage-curve-line"
             />
             {[
-              [14, 86], [80, 75], [146, 66], [212, 52], [278, 38], [344, 20],
+              [14, 90], [80, 78], [146, 68], [212, 52], [278, 36], [344, 18],
             ].map(([cx, cy], idx) => (
               <circle
                 key={idx}
                 cx={cx}
                 cy={cy}
-                r={idx === 5 ? 5 : 3.5}
+                r={idx === 5 ? 5.5 : 3.5}
                 fill="#f59e0b"
-                stroke="#0e0e12"
+                stroke="#0e0e14"
                 strokeWidth="2"
               />
             ))}
           </svg>
         </div>
 
-        <div className="border-t border-white/[0.08] pt-5">
-          <div className="font-mono text-[11px] uppercase tracking-[0.14em] text-primary">高频表达观察</div>
+        <div className="stage-float-card obsidian-plane-amber rounded-[22px] p-5 lg:-ml-6">
+          <div className="flex items-center justify-between font-mono text-[11px] uppercase tracking-[0.14em] text-primary">
+            <span>高频表达观察</span>
+            <span>出现 4 次</span>
+          </div>
           <p className="mt-2.5 text-sm leading-7 text-text">
             面对高并发架构追问时，容易直接给组件方案，跳过容量估算与 SLA 前提条件。
           </p>
-          <div className="mt-2 font-mono text-xs text-dim">问题拆解 · 出现 4 次 · 最近 04-12 简历模拟</div>
+          <div className="mt-2 font-mono text-xs text-dim">问题拆解 · 最近记录 04-12 简历模拟</div>
         </div>
       </div>
     </div>
@@ -1378,32 +1392,32 @@ function ProfileStageAct() {
 
 function CopilotStageAct() {
   return (
-    <div className="grid gap-6 lg:grid-cols-[minmax(0,0.95fr)_minmax(0,1.1fr)] lg:items-stretch">
-      <div className="flex flex-col justify-between rounded-[26px] border border-white/[0.08] bg-[#0e0e12]/90 p-6 backdrop-blur-md">
+    <div className="relative grid gap-6 lg:grid-cols-[minmax(0,0.92fr)_minmax(0,1.12fr)] lg:items-center">
+      <div className="obsidian-plane flex flex-col justify-between rounded-[26px] p-6">
         <div className="flex items-center justify-between border-b border-white/[0.08] pb-3.5 text-xs">
           <span className="font-medium text-text">双路实时转写</span>
           <span className="inline-flex items-center gap-2 font-mono text-green">
             <span className="stage-wave" aria-hidden="true">
-              <i /><i /><i />
+              <i /><i /><i /><i />
             </span>
             系统音频 + 麦克风
           </span>
         </div>
 
-        <div className="mt-4 space-y-3.5 text-sm">
-          <div className="border-l-2 border-white/20 pl-3.5">
+        <div className="mt-5 space-y-4 text-sm">
+          <div className="border-l-2 border-white/25 pl-3.5">
             <div className="font-mono text-[11px] text-dim">面试官</div>
             <p className="mt-1 leading-6 text-text/90">
               如果大促期间读请求突然翻倍，数据库 CPU 打满，你会优先排查和动哪一层？
             </p>
           </div>
-          <div className="border-l-2 border-primary/70 pl-3.5">
+          <div className="border-l-2 border-primary/75 pl-3.5">
             <div className="font-mono text-[11px] text-primary">我</div>
             <p className="mt-1 leading-6 text-dim">
               先看监控区分慢 SQL 还是热点 key 击穿缓存，先止血保核心链路，再决定扩容或加本地缓存…
             </p>
           </div>
-          <div className="rounded-xl border border-primary/30 bg-primary/[0.07] px-3.5 py-2.5">
+          <div className="rounded-xl border border-primary/40 bg-primary/[0.1] px-4 py-3 shadow-[0_8px_28px_rgba(245,158,11,0.12)]">
             <div className="font-mono text-[11px] text-primary">面试官 · 正在追问</div>
             <p className="mt-1 leading-6 text-text">
               假设就是热点 key 失效触发回源，单靠分布式锁会遇到什么问题？
@@ -1412,35 +1426,38 @@ function CopilotStageAct() {
         </div>
       </div>
 
-      <div className="stage-scan-panel relative overflow-hidden rounded-[26px] border border-primary/25 bg-[#101016]/95 p-6 shadow-[0_28px_80px_rgba(0,0,0,0.45)] backdrop-blur-md">
-        <div className="flex items-center justify-between border-b border-white/[0.08] pb-3.5">
-          <span className="font-mono text-xs text-primary">预测下一步追问</span>
-          <span className="font-mono text-[11px] text-dim">延迟 &lt; 1.2s</span>
+      <div className="relative">
+        <div className="stage-scan-panel obsidian-plane-amber relative overflow-hidden rounded-[26px] p-6 lg:p-7">
+          <div className="flex items-center justify-between border-b border-white/[0.1] pb-3.5">
+            <span className="font-mono text-xs font-medium text-primary">预测下一步追问</span>
+            <span className="font-mono text-[11px] text-dim">延迟 &lt; 1.2s</span>
+          </div>
+
+          <div className="mt-4 text-lg font-semibold leading-snug text-text">
+            锁竞争雪崩、看门狗续期失败，以及 logical expire / singleflight 的取舍
+          </div>
+
+          <ol className="mt-4 space-y-2.5 border-t border-white/[0.08] pt-4 text-sm leading-6 text-dim">
+            <li className="flex gap-2.5">
+              <span className="font-mono text-green">01</span>
+              <span>先点痛点：大量请求阻塞等锁会拖垮工作线程，甚至触发上游重试放大流量。</span>
+            </li>
+            <li className="flex gap-2.5">
+              <span className="font-mono text-green">02</span>
+              <span>给分层解法：进程内用 singleflight 合并回源，跨节点用逻辑过期异步刷新。</span>
+            </li>
+            <li className="flex gap-2.5">
+              <span className="font-mono text-green">03</span>
+              <span>补工程兜底：设置回源超时与旧值降级开关，避免 DB 拖死整个实例。</span>
+            </li>
+          </ol>
         </div>
 
-        <div className="mt-4 text-base font-semibold leading-snug text-text">
-          锁竞争雪崩、看门狗续期失败，以及 logical expire / singleflight 的取舍
-        </div>
-
-        <ol className="mt-4 space-y-2.5 border-t border-white/[0.08] pt-4 text-sm leading-6 text-dim">
-          <li className="flex gap-2.5">
-            <span className="font-mono text-green">01</span>
-            <span>先点痛点：大量请求阻塞等锁会拖垮工作线程，甚至触发上游重试放大流量。</span>
-          </li>
-          <li className="flex gap-2.5">
-            <span className="font-mono text-green">02</span>
-            <span>给分层解法：进程内用 singleflight 合并回源，跨节点用逻辑过期异步刷新。</span>
-          </li>
-          <li className="flex gap-2.5">
-            <span className="font-mono text-green">03</span>
-            <span>补工程兜底：设置回源超时与旧值降级开关，避免 DB 拖死整个实例。</span>
-          </li>
-        </ol>
-
-        <div className="mt-5 flex items-start gap-2.5 border-t border-red/25 pt-4 text-xs leading-6">
-          <ShieldAlert size={14} className="mt-1 shrink-0 text-red" />
+        {/* 独立前景高危提示浮卡：错层叠压，带独立视差与暖红光边 */}
+        <div className="stage-float-card mt-4 flex items-start gap-3 rounded-2xl border border-red/40 bg-[#1a0d10]/92 px-4 py-3.5 text-xs leading-6 shadow-[0_24px_60px_rgba(0,0,0,0.75)] backdrop-blur-xl lg:-mt-4 lg:ml-8">
+          <ShieldAlert size={15} className="mt-0.5 shrink-0 text-red" />
           <p className="text-dim">
-            <span className="font-medium text-red">历史高危提醒：</span>
+            <span className="font-semibold text-red">历史高危提醒：</span>
             你在 04-08 专项训练中漏掉了「未拿到锁的请求返回旧数据还是快速降级」，这次顺手补齐。
           </p>
         </div>
@@ -1478,46 +1495,239 @@ function JobPrepStageAct() {
   ];
 
   return (
-    <div className="stage-surface rounded-[26px] border border-white/[0.08] bg-[#0e0e12]/90 p-6 backdrop-blur-md lg:p-8">
-      <div className="flex flex-wrap items-baseline justify-between gap-3 border-b border-white/[0.08] pb-4">
-        <div>
-          <div className="text-base font-semibold text-text">后端研发工程师 · 交易核心组</div>
-          <p className="mt-1 text-xs text-dim">
-            异步削峰项目高度对位，但分布式一致性与对账细节需优先补齐。
-          </p>
-        </div>
-        <span className="font-mono text-xs text-primary">8 道定向追问已就绪</span>
-      </div>
-
-      <div className="mt-2 divide-y divide-white/[0.07]">
-        <div className="hidden grid-cols-[minmax(0,1.15fr)_64px_minmax(0,1.25fr)_minmax(0,1fr)] gap-4 py-3 font-mono text-[11px] uppercase tracking-[0.12em] text-dim/70 md:grid">
-          <span>岗位核心考点</span>
-          <span>风险</span>
-          <span>优先拿来讲的简历经历</span>
-          <span>面试前优先补强</span>
-        </div>
-
-        {rows.map((row) => (
-          <div
-            key={row.area}
-            className={cn(
-              "grid gap-2 py-4 text-sm md:grid-cols-[minmax(0,1.15fr)_64px_minmax(0,1.25fr)_minmax(0,1fr)] md:items-center md:gap-4",
-              row.highlight && "bg-gradient-to-r from-primary/[0.05] via-transparent to-transparent md:-mx-3 md:px-3 md:rounded-xl",
-            )}
-          >
-            <div className="font-medium text-text">{row.area}</div>
-            <div className={cn("font-mono text-xs font-semibold", row.riskClass)}>{row.risk}</div>
-            <div className="text-xs leading-6 text-green/90">{row.proof}</div>
-            <div className="text-xs leading-6 text-dim">{row.gap}</div>
+    <div className="relative">
+      <div className="obsidian-plane relative overflow-hidden rounded-[26px] p-6 lg:p-8">
+        <div className="flex flex-wrap items-baseline justify-between gap-3 border-b border-white/[0.1] pb-4">
+          <div>
+            <div className="text-lg font-semibold text-text">后端研发工程师 · 交易核心组</div>
+            <p className="mt-1 text-xs text-dim">
+              异步削峰项目高度对位，但分布式一致性与对账细节需优先补齐。
+            </p>
           </div>
-        ))}
+          <span className="rounded-full border border-primary/35 bg-primary/15 px-3 py-1 font-mono text-xs text-primary">
+            8 道定向追问已就绪
+          </span>
+        </div>
+
+        <div className="mt-2 divide-y divide-white/[0.07]">
+          <div className="hidden grid-cols-[minmax(0,1.15fr)_64px_minmax(0,1.25fr)_minmax(0,1fr)] gap-4 py-3 font-mono text-[11px] uppercase tracking-[0.12em] text-dim/70 md:grid">
+            <span>岗位核心考点</span>
+            <span>风险</span>
+            <span>优先拿来讲的简历经历</span>
+            <span>面试前优先补强</span>
+          </div>
+
+          {rows.map((row) => (
+            <div
+              key={row.area}
+              className={cn(
+                "grid gap-2 py-4 text-sm md:grid-cols-[minmax(0,1.15fr)_64px_minmax(0,1.25fr)_minmax(0,1fr)] md:items-center md:gap-4",
+                row.highlight && "border-l-2 border-primary/60 bg-gradient-to-r from-primary/[0.09] via-primary/[0.02] to-transparent pl-3 md:-mx-3 md:rounded-r-xl md:pr-3",
+              )}
+            >
+              <div className="font-medium text-text">{row.area}</div>
+              <div className={cn("font-mono text-xs font-semibold", row.riskClass)}>{row.risk}</div>
+              <div className="text-xs leading-6 text-green/95">{row.proof}</div>
+              <div className="text-xs leading-6 text-dim">{row.gap}</div>
+            </div>
+          ))}
+        </div>
       </div>
 
-      <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.08] pt-4 font-mono text-xs text-dim">
-        <span>优先顺序：一致性对账 → 路由键选择 → 缓存降级</span>
+      {/* 悬浮底部优先补强指令条 */}
+      <div className="stage-float-card obsidian-plane-amber mt-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl px-5 py-3.5 font-mono text-xs text-dim lg:-mt-3 lg:mx-8">
+        <span>优先补强顺序：<strong className="font-medium text-text">一致性对账 → 路由键选择 → 缓存降级</strong></span>
         <span className="text-primary">训练完成后自动写回长期画像</span>
       </div>
     </div>
+  );
+}
+
+/* ── 使用方式：非对称实景 Bento 舞台（含可复制自部署命令） ── */
+function StartModesBento({ startRef, navigate }) {
+  const [copied, setCopied] = useState(false);
+  const deployLines = [
+    "git clone https://github.com/AnnaSuSu/TechSpar.git",
+    "cd TechSpar && docker compose up -d",
+  ];
+  const deployCommand = deployLines.join(" && ");
+  const webMode = START_MODES.find((item) => item.key === "web") || START_MODES[0];
+  const desktopMode = START_MODES.find((item) => item.key === "desktop") || START_MODES[1];
+  const selfHostMode = START_MODES.find((item) => item.key === "self-host") || START_MODES[2];
+
+  const copyCommand = async () => {
+    try {
+      await navigator.clipboard.writeText(deployCommand);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2200);
+    } catch {
+      // 剪贴板不可用时静默忽略
+    }
+  };
+
+  return (
+    <section id="start" ref={startRef} className="scroll-reveal relative border-t border-white/[0.06] px-6 py-20 md:px-10 md:py-28">
+      <div className="mx-auto max-w-7xl">
+        <div className="reveal-item flex flex-col gap-6 md:flex-row md:items-end md:justify-between" style={revealStyle(0.04)}>
+          <SectionHeading
+            label="使用方式"
+            title={landingOverrides?.startTitle || "在线体验、桌面实战，或部署在自己机器上"}
+            desc={landingOverrides?.startDesc || "按你的备面阶段选择入口。Web 端覆盖完整训练闭环，桌面端额外提供实时双路音频 Copilot。"}
+          />
+          <a
+            href={REPO_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex shrink-0 items-center gap-1.5 self-start rounded-full border border-white/12 bg-white/[0.03] px-4 py-2 text-xs font-medium text-dim transition-colors hover:border-primary/45 hover:text-text md:self-auto"
+          >
+            GitHub 仓库
+            <ArrowUpRight size={13} />
+          </a>
+        </div>
+
+        <div className="reveal-item mt-12 grid gap-5 lg:grid-cols-12" style={revealStyle(0.1)}>
+          {/* 主推 Web 入口：7 列宽幅实景暗琥珀卡片 */}
+          <article className="bento-card bento-card-hero group relative flex min-h-[340px] flex-col justify-between overflow-hidden rounded-[26px] p-7 md:p-8 lg:col-span-7">
+            <img
+              src={momentResume}
+              alt=""
+              loading="lazy"
+              className="pointer-events-none absolute inset-0 h-full w-full object-cover object-right opacity-42 transition-transform duration-700 group-hover:scale-[1.03]"
+            />
+            <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-[#0d0d12] via-[#0d0d12]/88 to-[#0d0d12]/25" />
+            <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#0d0d12]/90 via-transparent to-transparent" />
+
+            <div className="relative z-10 max-w-md">
+              <div className="inline-flex items-center gap-2 rounded-full border border-primary/35 bg-primary/15 px-3 py-1 font-mono text-[11px] text-primary">
+                <Globe size={13} />
+                <span>{webMode.tag}</span>
+              </div>
+              <h3 className="mt-5 font-serif text-2xl font-bold tracking-tight text-text md:text-3xl">
+                {webMode.title}
+              </h3>
+              <p className="mt-3 text-sm leading-7 text-dim">{webMode.desc}</p>
+            </div>
+
+            <div className="relative z-10 mt-8 flex flex-wrap items-center justify-between gap-4 border-t border-white/[0.08] pt-5">
+              <div className="flex flex-wrap gap-2 font-mono text-[11px] text-dim/90">
+                {webMode.highlights.map((feat) => (
+                  <span key={feat} className="rounded-md border border-white/10 bg-black/40 px-2.5 py-1 backdrop-blur-sm">
+                    {feat}
+                  </span>
+                ))}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => navigate(webMode.internalTo || "/login")}
+                className="inline-flex items-center gap-2 rounded-full bg-primary px-5 py-2.5 text-sm font-semibold text-[#110c04] shadow-[0_10px_30px_rgba(245,158,11,0.3)] transition-all hover:bg-primary-hover"
+              >
+                {webMode.actionLabel}
+                <ArrowRight size={15} className="transition-transform group-hover:translate-x-0.5" />
+              </button>
+            </div>
+          </article>
+
+          {/* 桌面客户端：5 列实景双路音频卡片 */}
+          <article className="bento-card group relative flex min-h-[340px] flex-col justify-between overflow-hidden rounded-[26px] p-7 md:p-8 lg:col-span-5">
+            <img
+              src={momentCopilot}
+              alt=""
+              loading="lazy"
+              className="pointer-events-none absolute inset-0 h-full w-full object-cover object-center opacity-50 transition-transform duration-700 group-hover:scale-[1.03]"
+            />
+            <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-[#0e0e14]/88 via-[#0e0e14]/60 to-[#0e0e14]/94" />
+
+            <div className="relative z-10">
+              <div className="flex items-center justify-between gap-3">
+                <div className="inline-flex items-center gap-2 rounded-full border border-teal/35 bg-teal/15 px-3 py-1 font-mono text-[11px] text-teal">
+                  <Monitor size={13} />
+                  <span>{desktopMode.tag}</span>
+                </div>
+                <span className="inline-flex items-center gap-1.5 font-mono text-[11px] text-green">
+                  <span className="stage-wave" aria-hidden="true">
+                    <i /><i /><i /><i />
+                  </span>
+                  双路音频
+                </span>
+              </div>
+
+              <h3 className="mt-5 font-serif text-2xl font-bold tracking-tight text-text">
+                {desktopMode.title}
+              </h3>
+              <p className="mt-3 text-sm leading-7 text-dim">{desktopMode.desc}</p>
+            </div>
+
+            <div className="relative z-10 mt-8 flex items-center justify-between gap-3 border-t border-white/[0.08] pt-5">
+              <span className="font-mono text-[11px] text-dim">声纹区分 · 实时追问预测</span>
+              <a
+                href={desktopMode.href || RELEASES_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 rounded-full border border-white/18 bg-white/[0.06] px-4 py-2 text-sm font-medium text-text backdrop-blur-sm transition-all hover:border-primary/50 hover:text-primary"
+              >
+                {desktopMode.actionLabel}
+                <ArrowUpRight size={14} />
+              </a>
+            </div>
+          </article>
+
+          {/* 开源自部署：12 列通栏架构与一键复制命令台 */}
+          <article className="bento-card group relative overflow-hidden rounded-[26px] p-6 md:p-8 lg:col-span-12">
+            <div className="relative z-10 grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.05fr)] lg:items-center lg:gap-10">
+              <div>
+                <div className="inline-flex items-center gap-2 rounded-full border border-white/12 bg-white/[0.04] px-3 py-1 font-mono text-[11px] text-dim">
+                  <Terminal size={13} className="text-primary" />
+                  <span>{selfHostMode.tag}</span>
+                </div>
+                <h3 className="mt-4 font-serif text-2xl font-bold tracking-tight text-text">
+                  {selfHostMode.title}
+                </h3>
+                <p className="mt-2.5 text-sm leading-7 text-dim">{selfHostMode.desc}</p>
+                <div className="mt-5">
+                  <a
+                    href={selfHostMode.href || REPO_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 text-sm font-medium text-primary transition-colors hover:text-primary-hover"
+                  >
+                    {selfHostMode.actionLabel}
+                    <ArrowUpRight size={14} />
+                  </a>
+                </div>
+              </div>
+
+              <div className="rounded-2xl border border-white/[0.09] bg-[#08080b]/95 p-4 shadow-[inset_0_1px_0_rgba(255,255,255,0.05)] sm:p-5">
+                <div className="flex items-center justify-between gap-3 border-b border-white/[0.07] pb-3 font-mono text-[11px] text-dim">
+                  <span>Docker Compose 一键启动</span>
+                  <button
+                    type="button"
+                    onClick={copyCommand}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-white/12 bg-white/[0.04] px-2.5 py-1 text-[11px] text-text transition-colors hover:border-primary/45 hover:text-primary"
+                  >
+                    {copied ? <Check size={12} className="text-green" /> : <Copy size={12} />}
+                    <span>{copied ? "已复制" : "复制命令"}</span>
+                  </button>
+                </div>
+                <div className="mt-3.5 space-y-1 font-mono text-xs leading-6 text-text/90">
+                  {deployLines.map((line) => (
+                    <div key={line} className="break-all sm:break-normal">
+                      <span className="select-none text-primary">$ </span>
+                      <span>{line}</span>
+                    </div>
+                  ))}
+                </div>
+                <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 font-mono text-[11px] text-dim/80">
+                  {selfHostMode.highlights.map((feat) => (
+                    <span key={feat}>✓ {feat}</span>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
   );
 }
 
@@ -1586,7 +1796,11 @@ function MemoryReceiptContrast() {
           </h2>
         </div>
 
-        <div className="reveal-item contrast-split mt-12 grid overflow-hidden rounded-[26px] border border-white/[0.09] lg:grid-cols-2" style={revealStyle(0.1)}>
+        <div className="reveal-item contrast-split relative mt-12 grid overflow-hidden rounded-[26px] border border-white/[0.09] lg:grid-cols-2" style={revealStyle(0.1)}>
+          <span className="contrast-divider-arrow" aria-hidden="true">
+            <ArrowRight size={16} />
+          </span>
+
           <article className="relative flex flex-col justify-between gap-6 p-6 sm:p-8 lg:p-10">
             <div>
               <div className="font-mono text-xs uppercase tracking-[0.16em] text-dim">Before</div>
@@ -1606,11 +1820,17 @@ function MemoryReceiptContrast() {
           </article>
 
           <article className="relative flex flex-col justify-between gap-6 border-t border-white/[0.08] p-6 sm:p-8 lg:border-l lg:border-t-0 lg:p-10">
-            <span className="contrast-divider-arrow" aria-hidden="true">
-              <ArrowRight size={16} />
-            </span>
+            <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true">
+              <img
+                src={momentReview}
+                alt=""
+                loading="lazy"
+                className="h-full w-full object-cover object-right opacity-28"
+              />
+              <div className="absolute inset-0 bg-gradient-to-br from-[#0c0c10]/92 via-[#0c0c10]/72 to-[#16100a]/60" />
+            </div>
 
-            <div className="flex items-start justify-between gap-4">
+            <div className="relative z-10 flex items-start justify-between gap-4">
               <div>
                 <div className="font-mono text-xs uppercase tracking-[0.16em] text-primary">After · TechSpar</div>
                 <h3 className="mt-1.5 font-display text-xl font-semibold text-text">每一场都写回长期记忆</h3>
@@ -1621,14 +1841,14 @@ function MemoryReceiptContrast() {
                   type="button"
                   onClick={() => setPaused((prev) => !prev)}
                   aria-label={paused ? "继续动态记录" : "暂停动态记录"}
-                  className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-white/10 bg-white/[0.04] text-dim transition-colors hover:border-primary/40 hover:text-text"
+                  className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-white/15 bg-black/45 text-dim backdrop-blur-sm transition-colors hover:border-primary/45 hover:text-text"
                 >
                   {paused ? <Play size={13} /> : <Pause size={13} />}
                 </button>
               )}
             </div>
 
-            <div className="memory-receipt-frame my-auto">
+            <div className="memory-receipt-frame relative z-10 my-auto">
               <div className="memory-receipt">
                 <div className="flex items-center justify-between font-mono text-[11px] uppercase tracking-[0.08em] text-dim">
                   <span>Recent writebacks</span>
