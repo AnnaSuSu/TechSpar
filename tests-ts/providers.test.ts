@@ -265,6 +265,32 @@ describe('embedding provider compatibility', () => {
     expect(calls).toEqual([['a', 'bb', 'ccc'], 'a', 'bb', 'ccc', 'dddd', 'eeeee'])
   })
 
+  test('keeps batch mode enabled when scalar fallback also fails', async () => {
+    const calls: Array<string | string[]> = []
+    const client = {
+      embeddings: {
+        async create(input: { input: string | string[] }) {
+          calls.push(input.input)
+          const texts = Array.isArray(input.input) ? input.input : [input.input]
+          if (texts.includes('too-long')) throw Object.assign(new Error('input too long'), { status: 400 })
+          return { data: texts.map((text, index) => ({ index, embedding: [text.length] })) }
+        },
+      },
+    }
+    const embedding = new ApiEmbeddingClient({ apiBase: '', apiKey: 'key', model: 'model', batchSize: 10 }, client)
+    await expect(embedding.embed(['too-long', 'x'])).rejects.toThrow('input too long')
+    await expect(embedding.embed(['ok', 'too-long'])).rejects.toThrow('input too long')
+    expect(await embedding.embed(['a', 'bb', 'ccc'])).toEqual([[1], [2], [3]])
+    expect(calls).toEqual([
+      ['too-long', 'x'],
+      'too-long',
+      ['ok', 'too-long'],
+      'ok',
+      'too-long',
+      ['a', 'bb', 'ccc'],
+    ])
+  })
+
   test('does not hide non-400 provider failures', async () => {
     const calls: Array<string | string[]> = []
     const client = {

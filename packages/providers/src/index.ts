@@ -199,8 +199,8 @@ export class ApiEmbeddingClient {
       } catch (error) {
         const status = (error as { status?: number; status_code?: number }).status ?? (error as { status_code?: number }).status_code
         if (status !== 400 && !(error instanceof OpenAI.BadRequestError)) throw error
-        this.scalarMode = true
         for (const text of batch) output.push(await this.embedOne(text, signal))
+        this.scalarMode = true
       }
     }
     return output
